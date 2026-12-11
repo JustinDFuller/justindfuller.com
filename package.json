@@ -31,16 +31,16 @@
   "private": true,
   "homepage": "https://github.com/JustinDFuller/justindfuller.com#readme",
   "devDependencies": {
-    "cf": "1.0.0-rc.5",
+    "cf": "1.0.0-rc.7",
     "chalk": "^6.0.1",
     "chalk-cli": "^6.0.0",
-    "eslint": "^10.15.0",
-    "globals": "17.14.0",
+    "eslint": "^10.16.0",
+    "globals": "17.15.0",
     "markdownlint-cli2": "^0.24.2",
-    "prettier": "^3.10.1",
-    "stylelint": "^18.1.0",
+    "prettier": "^3.10.2",
+    "stylelint": "^18.2.0",
     "stylelint-config-standard": "^41.1.0",
-    "wrangler": "4.168.0"
+    "wrangler": "4.171.0"
   },
   "type": "module"
 }
