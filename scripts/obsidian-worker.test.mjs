@@ -36,9 +36,10 @@ const images = {
 
 function fixtureArchive(
   directory,
-  { mode = "preview", module, extraWorker = false } = {},
+  { mode = "preview", module, extraWorker = false, outputVersion = "v0" } = {},
 ) {
-  const worker = ".cloudflare/output/v0/workers/default/",
+  const output = `.cloudflare/output/${outputVersion}`,
+    worker = `${output}/workers/default/`,
     marker = JSON.stringify({ version: 1, publication: "c".repeat(64) });
   mkdirSync(join(directory, "dist"), { recursive: true });
   mkdirSync(join(directory, `${worker}assets`), { recursive: true });
@@ -48,9 +49,11 @@ function fixtureArchive(
   writeFileSync(join(directory, "dist/index.html"), "Rendered site");
   writeFileSync(join(directory, `${worker}assets/index.html`), "Rendered site");
   writeFileSync(
-    join(directory, ".cloudflare/output/v0/config.json"),
+    join(directory, `${output}/config.json`),
     JSON.stringify({
-      accountId: account,
+      ...(outputVersion === "v0"
+        ? { accountId: account }
+        : { settings: { accountId: account } }),
       buildContext: { mode, isPreview: mode === "preview" },
     }),
   );
@@ -88,11 +91,11 @@ function fixtureArchive(
       "export default { fetch() { return new Response('PR module'); } };",
   );
   if (extraWorker) {
-    mkdirSync(join(directory, ".cloudflare/output/v0/workers/attacker"), {
+    mkdirSync(join(directory, `${output}/workers/attacker`), {
       recursive: true,
     });
     writeFileSync(
-      join(directory, ".cloudflare/output/v0/workers/attacker/worker.js"),
+      join(directory, `${output}/workers/attacker/worker.js`),
       "export default { fetch() { return new Response('other target'); } };",
     );
   }
@@ -117,7 +120,14 @@ test("trusted compilation is anchored to its control checkout and deterministic"
     assert.equal(compiled.attestation.configHash, compiled.configHash);
     assert.equal(
       compiled.attestation.outputConfigHash,
-      compiled.outputConfigHash,
+      archiveChecksum(
+        Buffer.from(
+          JSON.stringify({
+            accountId: account,
+            buildContext: { isPreview: true, mode: "preview" },
+          }),
+        ),
+      ),
     );
     assert.equal(compiled.attestation.allowlistHash, compiled.allowlistHash);
     assert.ok(compiled.moduleBytes.includes(Buffer.from("/__obsidian/media/")));
@@ -133,6 +143,52 @@ test("trusted compilation is anchored to its control checkout and deterministic"
     process.chdir(originalWorkingDirectory);
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("trusted v1 packages preserve the archive format and reject additional Worker files", async (t) => {
+  const source = mkdtempSync(join(tmpdir(), "obsidian-worker-v1-"));
+  t.after(() => rmSync(source, { recursive: true, force: true }));
+  const mode = "staging";
+  const original = fixtureArchive(source, { mode, outputVersion: "v1" });
+  const compiled = await compilePrivateWorker({
+    mode,
+    images,
+    outputVersion: "v1",
+  });
+  const packaged = await repackagePrivateWorkerArchive(
+    original.bytes,
+    original.checksum,
+    compiled,
+  );
+  const fresh = await compilePrivateWorker({
+    mode,
+    images,
+    outputVersion: "v1",
+  });
+  assert.deepEqual(
+    validatePrivateWorkerArchive(packaged.bytes, packaged.checksum, fresh),
+    packaged.attestation,
+  );
+  assert.deepEqual(
+    validateRetainedPrivateWorkerArchive(packaged.bytes, packaged.checksum, {
+      account,
+      mode,
+      images,
+      attestation: packaged.attestation,
+    }),
+    packaged.attestation,
+  );
+  restorePublicationArchive(packaged.bytes, packaged.checksum, source);
+  writeFileSync(
+    join(source, ".cloudflare/output/v1/workers/default/bundle/extra.js"),
+    "export default {};\n",
+  );
+  const altered = createPublicationArchive(source);
+  assert.throws(
+    () =>
+      validatePrivateWorkerArchive(altered, archiveChecksum(altered), fresh),
+    /differs from trusted compilation/,
+  );
 });
 
 test("compiled private Worker config is fixed for preview and staging", async () => {

@@ -164,7 +164,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PREVIEW_NAME: pr-${{ github.event.pull_request.number }}
         run: |
-          npx cf previews deploy "$PREVIEW_NAME" --prebuilt --mode preview > cloudflare-deployment.log
+          ./node_modules/.bin/cf previews deploy --preview-name "$PREVIEW_NAME" --prebuilt --mode preview > cloudflare-deployment.log
           cat cloudflare-deployment.log
           node scripts/record-cloudflare-deployment.mjs --mode preview
       - uses: actions/upload-artifact@v7

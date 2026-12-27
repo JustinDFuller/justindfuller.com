@@ -6,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rm,
   writeFile,
@@ -14,17 +15,31 @@ import { createHash } from "node:crypto";
 import { relative } from "node:path";
 import { canonicalSnapshot } from "../tools/obsidian-image-publisher/src/content.ts";
 import { validateBuiltArtifact } from "./build-obsidian-target.mjs";
+import { deployPublicationTarget } from "./deploy-obsidian-target.mjs";
+import { downloadPrivateBuildInput } from "./download-obsidian-build.mjs";
 import {
   archiveChecksum,
-  createPublicationArchive,
+  inspectPublicationArchive,
+  restorePublicationArchive,
 } from "./obsidian-archive.mjs";
-import { isolatedRenderer } from "./render-obsidian-build.mjs";
+import {
+  downloadPreparationBundle,
+  uploadPreparationBundle,
+} from "./obsidian-pipeline.mjs";
 import { publicationEnvironment } from "./obsidian-process.mjs";
+import { targetNamespace } from "./obsidian-transaction.mjs";
+import { publicationRepository } from "./obsidian-workflow.mjs";
+import { preparationCode } from "./prepare-obsidian-target.mjs";
+import {
+  isolatedRenderer,
+  renderPrivateBuild,
+} from "./render-obsidian-build.mjs";
+import { uploadPrivateBuild } from "./upload-obsidian-build.mjs";
 
 const execute = promisify(execFile);
 
 test(
-  "hosted production renderer container exports and validates an artifact without credentials",
+  "hosted renderer and trusted handoff verify v1 artifacts for all targets without credentials",
   {
     skip:
       process.platform !== "linux"
@@ -32,7 +47,7 @@ test(
         : process.env.CI !== "true"
           ? "renderer container regression runs in hosted CI"
           : false,
-    timeout: 300_000,
+    timeout: 360_000,
   },
   async (t) => {
     const env = publicationEnvironment(process.env, "build");
@@ -54,12 +69,17 @@ test(
     t.after(() => rm(directory, { recursive: true, force: true }));
 
     const sourcePath = relative(workspace, `${directory}/source.json`);
-    const overlayPath = relative(workspace, `${directory}/prepared.json`);
-    const publication = "a".repeat(64);
+    const privateSlug = "renderer-container-nonprod-smoke";
+    const privateTitle = "Private Renderer Smoke";
+    const privateCanary = "Synthetic nonprod renderer canary.";
     const body = Buffer.from(
       "---\nenvironment: production\nsection: programming\nslug: renderer-container-smoke\ntitle: Renderer Container Smoke\ndescription: Public renderer container fixture.\ndate: 2026-10-01\ndraft: false\nsync: add\ntags: [programming]\n---\nPublic renderer container canary.\n",
     );
+    const privateBody = Buffer.from(
+      `---\nenvironment: nonprod\nsection: programming\nslug: ${privateSlug}\ntitle: ${privateTitle}\ndescription: Synthetic nonprod fixture.\ndate: 2026-10-02\ndraft: false\nsync: add\ntags: [programming]\n---\n${privateCanary}\n`,
+    );
     const sha256 = createHash("sha256").update(body).digest("hex");
+    const privateHash = archiveChecksum(privateBody);
     const snapshot = {
       version: 1,
       files: {
@@ -67,6 +87,11 @@ test(
           key: `markdown/v1/${sha256}.md`,
           sha256,
           size: body.length,
+        },
+        "renderer-container-nonprod.md": {
+          key: `markdown/v1/${privateHash}.md`,
+          sha256: privateHash,
+          size: privateBody.length,
         },
       },
       images: {},
@@ -79,26 +104,13 @@ test(
       JSON.stringify({
         snapshot,
         revision,
-        bodies: { "renderer-container-smoke.md": body.toString("base64") },
+        bodies: {
+          "renderer-container-smoke.md": body.toString("base64"),
+          "renderer-container-nonprod.md": privateBody.toString("base64"),
+        },
         ready: {},
       }),
     );
-    await execute(
-      "go",
-      [
-        "run",
-        "./cmd/prepare-obsidian",
-        "--source",
-        sourcePath,
-        "--bootstrap",
-        "--mode",
-        "production",
-        "--out",
-        overlayPath,
-      ],
-      { cwd: workspace, env, timeout: 120_000, maxBuffer: 2 * 1024 * 1024 },
-    );
-
     await execute("docker", ["pull", "node:22-bookworm"], {
       env,
       timeout: 90_000,
@@ -142,44 +154,173 @@ test(
       ),
       (error) => /permission denied/i.test(String(error.stderr ?? "")),
     );
-    await execute(
-      "docker",
-      [
-        ...dockerArgs,
-        "npm",
-        "run",
-        "build:cloudflare",
-        "--",
-        "--mode",
-        "production",
-        "--overlay",
-        overlayPath,
-        "--publication-id",
-        publication,
-      ],
-      {
-        cwd: workspace,
+    const { stdout } = await execute("git", ["rev-parse", "HEAD"], {
+      cwd: workspace,
+      env,
+    });
+    const codeSha = stdout.trim();
+    const account = "9dce34804a27754a4ea66a5789827dfa";
+    const hostedRoot = `${privateRoot}/hosted`;
+    await mkdir(hostedRoot, { recursive: true });
+    const runBuildCommand = (command, args, { cwd }) =>
+      execute(command, args, {
+        cwd,
         env,
         timeout: 180_000,
         maxBuffer: 2 * 1024 * 1024,
-      },
-    );
-
-    const manifest = JSON.parse(
-      await readFile(`${workspace}/.cloudflare/site-manifest.json`, "utf8"),
-    );
-    const html = await readFile(
-      `${workspace}/dist/programming/renderer-container-smoke.html`,
-      "utf8",
-    );
-    assert.ok(manifest.pages.includes("/programming/renderer-container-smoke"));
-    assert.ok(html.includes("Renderer Container Smoke"));
-    assert.ok(html.includes("Public renderer container canary."));
-    const archive = createPublicationArchive(workspace);
-    validateBuiltArtifact(archive, archiveChecksum(archive), {
-      account: "9dce34804a27754a4ea66a5789827dfa",
-      mode: "production",
-      publication,
-    });
+      });
+    for (const mode of ["preview", "staging", "production"]) {
+      await t.test(mode, async (targetTest) => {
+        const pr = mode === "preview" ? 60412 : undefined;
+        const namespace = targetNamespace(mode, pr);
+        const target = { mode, pr, run: "123-1", codeSha };
+        const hosted = `${hostedRoot}/${namespace}`;
+        if (pr) await mkdir(`${hostedRoot}/pr`, { recursive: true });
+        await mkdir(hosted);
+        targetTest.after(() => rm(hosted, { recursive: true, force: true }));
+        const overlayPath = `${directory}/${mode}.json`;
+        const reportPath = `${directory}/${mode}-report.json`;
+        await runBuildCommand(
+          "go",
+          [
+            "run",
+            "./cmd/prepare-obsidian",
+            "--source",
+            sourcePath,
+            "--bootstrap",
+            "--mode",
+            mode,
+            "--out",
+            overlayPath,
+            "--report-out",
+            reportPath,
+          ],
+          { cwd: workspace },
+        );
+        const prepared = JSON.parse(await readFile(overlayPath, "utf8"));
+        const diagnostics = JSON.parse(await readFile(reportPath, "utf8"));
+        const candidate = {
+          source: prepared.revision,
+          code: preparationCode(codeSha, mode),
+          codeSha,
+          digest: prepared.digest,
+          state: prepared.state,
+          verification: { prepared },
+        };
+        const objects = new Map();
+        const store = {
+          get: async (key) => objects.get(key),
+          put: async (key, bytes) => objects.set(key, Buffer.from(bytes)),
+        };
+        const preparedHandoff = await uploadPreparationBundle(
+          store,
+          {
+            version: 1,
+            target: namespace,
+            run: target.run,
+            codeSha,
+            candidate,
+            diagnostics,
+          },
+          target,
+        );
+        const options = {
+          ...target,
+          account,
+          store,
+          cwd: workspace,
+          preparation: preparedHandoff.checksum,
+        };
+        const { publication } = await downloadPrivateBuildInput(options);
+        if (mode === "production")
+          await mkdir(`${workspace}/.cloudflare/output/v0`, {
+            recursive: true,
+          });
+        await renderPrivateBuild({
+          ...options,
+          goRoot,
+          goModCache: moduleCache,
+          execute: runBuildCommand,
+        });
+        assert.deepEqual(await readdir(`${workspace}/.cloudflare/output`), [
+          "v1",
+        ]);
+        const uploaded = await uploadPrivateBuild({
+          ...options,
+          controlWorkspace: workspace,
+        });
+        const tested = await downloadPreparationBundle(
+          store,
+          uploaded.handoff.checksum,
+          target,
+        );
+        const bytes = objects.get(tested.testedArtifact.key);
+        const entries = inspectPublicationArchive(bytes, uploaded.checksum);
+        assert.equal(
+          validateBuiltArtifact(bytes, uploaded.checksum, {
+            account,
+            mode,
+            publication,
+          }).outputVersion,
+          "v1",
+        );
+        assert.ok(
+          entries.some(({ bytes }) =>
+            bytes.includes("Public renderer container canary."),
+          ),
+        );
+        assert.equal(
+          entries.some(
+            ({ name, bytes }) =>
+              name.includes(privateSlug) ||
+              [privateSlug, privateTitle, privateCanary].some((canary) =>
+                bytes.includes(canary),
+              ),
+          ),
+          mode !== "production",
+        );
+        const repo = { full_name: publicationRepository };
+        const verified = await deployPublicationTarget({
+          ...options,
+          preparation: uploaded.handoff.checksum,
+          controlWorkspace: workspace,
+          serving: { mode, pr, account },
+          github: {
+            pull: async () => ({
+              number: pr,
+              state: "open",
+              head: { sha: codeSha, repo },
+              base: { repo },
+            }),
+          },
+          execute: runBuildCommand,
+          record: async (candidate) => {
+            assert.equal(candidate.artifact, uploaded.checksum);
+            assert.deepEqual(objects.get(candidate.archive), bytes);
+            return { status: "fixture-verified" };
+          },
+        });
+        assert.equal(verified.status, "fixture-verified");
+        if (mode !== "production") {
+          restorePublicationArchive(bytes, uploaded.checksum, workspace);
+          const command = pr
+            ? ["previews", "deploy", "--preview-name", `pr-${pr}`]
+            : ["workers", "versions", "create"];
+          await runBuildCommand(
+            "docker",
+            [
+              ...dockerArgs,
+              "./node_modules/.bin/cf",
+              ...command,
+              "--prebuilt",
+              "--mode",
+              mode,
+              "--dry-run",
+            ],
+            { cwd: workspace },
+          );
+        }
+      });
+    }
   },
 );

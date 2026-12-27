@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "cf-legacy": "npm:cf@1.0.0-beta.32",
     "esbuild": "^0.25.0",
     "obsidian": "^1.14.4",
     "typescript": "^5.8.3"
