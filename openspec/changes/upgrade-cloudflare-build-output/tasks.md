@@ -14,7 +14,7 @@
 
 ## 3. End-to-end verification
 
-- [ ] 3.1 Exercise the renderer, trusted packaging, archive handoff and verification in hosted CI with synthetic production and private posts. Record the current-head passing job and verify the private fixture is absent from production and public artifacts.
+- [x] 3.1 Exercise the renderer, trusted packaging, archive handoff and verification in hosted CI with synthetic production and private posts. Record the current-head passing job and verify the private fixture is absent from production and public artifacts.
 - [x] 3.2 Remove the temporary routine Dependabot exclusions when landing the migration and verify the stable pair and archive regression are present together in the reviewed revision.
 
 ## Workflow follow-up
