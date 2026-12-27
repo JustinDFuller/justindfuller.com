@@ -13,13 +13,18 @@ import {
 import { createHash } from "node:crypto";
 import { relative } from "node:path";
 import { canonicalSnapshot } from "../tools/obsidian-image-publisher/src/content.ts";
+import { validateBuiltArtifact } from "./build-obsidian-target.mjs";
+import {
+  archiveChecksum,
+  createPublicationArchive,
+} from "./obsidian-archive.mjs";
 import { isolatedRenderer } from "./render-obsidian-build.mjs";
 import { publicationEnvironment } from "./obsidian-process.mjs";
 
 const execute = promisify(execFile);
 
 test(
-  "hosted production renderer container exports a synthetic post without credentials",
+  "hosted production renderer container exports and validates an artifact without credentials",
   {
     skip:
       process.platform !== "linux"
@@ -50,6 +55,7 @@ test(
 
     const sourcePath = relative(workspace, `${directory}/source.json`);
     const overlayPath = relative(workspace, `${directory}/prepared.json`);
+    const publication = "a".repeat(64);
     const body = Buffer.from(
       "---\nenvironment: production\nsection: programming\nslug: renderer-container-smoke\ntitle: Renderer Container Smoke\ndescription: Public renderer container fixture.\ndate: 2026-10-01\ndraft: false\nsync: add\ntags: [programming]\n---\nPublic renderer container canary.\n",
     );
@@ -149,7 +155,7 @@ test(
         "--overlay",
         overlayPath,
         "--publication-id",
-        "a".repeat(64),
+        publication,
       ],
       {
         cwd: workspace,
@@ -169,5 +175,11 @@ test(
     assert.ok(manifest.pages.includes("/programming/renderer-container-smoke"));
     assert.ok(html.includes("Renderer Container Smoke"));
     assert.ok(html.includes("Public renderer container canary."));
+    const archive = createPublicationArchive(workspace);
+    validateBuiltArtifact(archive, archiveChecksum(archive), {
+      account: "9dce34804a27754a4ea66a5789827dfa",
+      mode: "production",
+      publication,
+    });
   },
 );
