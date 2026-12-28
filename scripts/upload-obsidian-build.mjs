@@ -14,6 +14,7 @@ import {
 import { archiveTransfer } from "./obsidian-private-storage.mjs";
 import { archiveChecksum } from "./obsidian-archive.mjs";
 import { saveProtectedReport } from "./obsidian-reports.mjs";
+import { publicationFailureSummary } from "./obsidian-process.mjs";
 import { targetNamespace } from "./obsidian-transaction.mjs";
 import {
   compilePrivateWorker,
@@ -205,7 +206,8 @@ if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 )
-  await main().catch(() => {
+  await main().catch((error) => {
     console.error("Private tested artifact upload failed");
+    console.error(JSON.stringify(publicationFailureSummary(error)));
     process.exitCode = 1;
   });

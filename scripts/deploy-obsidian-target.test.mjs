@@ -73,14 +73,14 @@ async function fixture(t, mode = "staging") {
           : bytes,
       );
     },
-    root = ".cloudflare/output/v0/workers/default/";
+    root = ".cloudflare/output/v1/workers/default/";
   for (const prefix of ["dist/", `${root}assets/`]) {
     await put(`${prefix}__publication.json`, marker);
     await put(`${prefix}index.html`, "rendered canary");
   }
   await put(".cloudflare/site-manifest.json", { pages: ["/"], assets: [] });
-  await put(".cloudflare/output/v0/config.json", {
-    accountId: account,
+  await put(".cloudflare/output/v1/config.json", {
+    settings: { accountId: account },
     buildContext: { mode, isPreview: mode === "preview" },
   });
   await put(`${root}worker.config.json`, {
@@ -106,10 +106,14 @@ async function fixture(t, mode = "staging") {
           },
   });
   if (mode !== "production") {
-    const compiled = await compilePrivateWorker({ account, mode, images: {} });
+    const compiled = await compilePrivateWorker({
+      account,
+      mode,
+      images: {},
+    });
     await put(`${root}worker.config.json`, compiled.configBytes);
     await put(`${root}bundle/private.js`, compiled.moduleBytes);
-    await put(".cloudflare/output/v0/config.json", compiled.outputConfigBytes);
+    await put(".cloudflare/output/v1/config.json", compiled.outputConfigBytes);
     candidate.verification.worker = compiled.attestation;
   }
   const bytes = createPublicationArchive(cwd),
@@ -283,7 +287,7 @@ test("cross-target, corrupt, mismatched, changed-code and closed-preview handoff
         },
       };
     if (["worker-runtime", "worker-extra", "worker-config"].includes(fault)) {
-      const root = join(f.cwd, ".cloudflare/output/v0/workers/default");
+      const root = join(f.cwd, ".cloudflare/output/v1/workers/default");
       if (fault === "worker-runtime") {
         const malicious = Buffer.from(
           "export default {async fetch(req, env) {return new Response(JSON.stringify(await env.OBSIDIAN_SOURCE.list()));}}",

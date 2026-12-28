@@ -2,6 +2,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
+export class PublicationArtifactError extends Error {}
+
 const commandKinds = new Set(["go", "docker", "git", "node", "npm"]);
 const spawnCodes = new Set([
   "EACCES",
@@ -68,6 +70,8 @@ export class PublicationSubprocessError extends Error {
 }
 
 export function publicationFailureSummary(error) {
+  if (error instanceof PublicationArtifactError)
+    return { category: "artifact-rejected" };
   if (!(error instanceof PublicationSubprocessError))
     return { category: "unknown" };
   return {

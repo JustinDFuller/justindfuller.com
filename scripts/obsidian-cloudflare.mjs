@@ -1,10 +1,16 @@
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   archiveChecksum,
+  artifactJSON,
+  cloudflareBuildOutput,
   inspectPublicationArchive,
   restorePublicationArchive,
 } from "./obsidian-archive.mjs";
-import { runPublicationCommand } from "./obsidian-process.mjs";
+import {
+  PublicationArtifactError,
+  runPublicationCommand,
+} from "./obsidian-process.mjs";
 import { validateRetainedPrivateWorkerArchive } from "./obsidian-worker.mjs";
 import {
   AccessClient,
@@ -14,16 +20,25 @@ import {
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const fingerprint = /^[a-f0-9]{64}$/;
+const cloudflareCLI = fileURLToPath(
+  new URL("../node_modules/cf/bin/cf", import.meta.url),
+);
 
 export function validateDeploymentArchive(bytes, checksum, { account, mode }) {
-  const entries = inspectPublicationArchive(bytes, checksum);
-  const object = (name) => {
-    const entry = entries.find((item) => item.name === name && !item.directory);
-    if (!entry) throw new Error("Artifact configuration missing");
-    return JSON.parse(entry.bytes.toString("utf8"));
-  };
-  const config = object(".cloudflare/output/v0/config.json"),
-    worker = object(".cloudflare/output/v0/workers/default/worker.config.json");
+  let entries;
+  try {
+    entries = inspectPublicationArchive(bytes, checksum);
+  } catch (error) {
+    throw new PublicationArtifactError(error.message, { cause: error });
+  }
+  const output = cloudflareBuildOutput(entries);
+  const files = new Map(
+    entries
+      .filter((entry) => !entry.directory)
+      .map(({ name, bytes }) => [name, bytes]),
+  );
+  const config = artifactJSON(files.get(output.config));
+  const worker = artifactJSON(files.get(output.workerConfig));
   const staging = mode === "staging",
     production = mode === "production";
   const domains = production
@@ -32,7 +47,9 @@ export function validateDeploymentArchive(bytes, checksum, { account, mode }) {
       ? ["staging.justindfuller.com"]
       : [];
   if (
-    config.accountId !== account ||
+    config.settings?.accountId !== account ||
+    Object.hasOwn(config, "accountId") ||
+    config.settings?.complianceRegion !== undefined ||
     config.buildContext?.mode !== mode ||
     config.buildContext?.isPreview !== (mode === "preview") ||
     worker.name !==
@@ -42,8 +59,10 @@ export function validateDeploymentArchive(bytes, checksum, { account, mode }) {
     JSON.stringify(worker.domains) !== JSON.stringify(domains) ||
     (production && Object.keys(worker.env ?? {}).length)
   )
-    throw new Error("Tested artifact target boundary differs");
-  return entries;
+    throw new PublicationArtifactError(
+      "Tested artifact target boundary differs",
+    );
+  return { output, files, worker };
 }
 
 export class CloudflareServing {
@@ -243,7 +262,7 @@ export class CloudflareServing {
     return latest.id;
   }
 
-  async artifact(receipt) {
+  async retainedArtifact(receipt) {
     if (
       !fingerprint.test(receipt?.artifact ?? "") ||
       !receipt.archive?.startsWith("rollback/") ||
@@ -253,45 +272,43 @@ export class CloudflareServing {
     const bytes = await this.store.get(receipt.archive, 256 * 1024 * 1024);
     if (!bytes || archiveChecksum(bytes) !== receipt.artifact)
       throw new Error("Retained tested artifact unavailable");
-    const entries = validateDeploymentArchive(
-      Buffer.from(bytes),
+    return Buffer.from(bytes);
+  }
+
+  async validateArtifact(receipt, { restore = false } = {}) {
+    const bytes = await this.retainedArtifact(receipt);
+    const { output, files } = validateDeploymentArchive(
+      bytes,
       receipt.artifact,
       this,
     );
     if (receipt.verification.worker)
-      validateRetainedPrivateWorkerArchive(
-        Buffer.from(bytes),
-        receipt.artifact,
-        {
-          account: this.account,
-          mode: this.mode,
-          images: receipt.verification.prepared?.images,
-          attestation: receipt.verification.worker,
-        },
-      );
+      validateRetainedPrivateWorkerArchive(bytes, receipt.artifact, {
+        account: this.account,
+        mode: this.mode,
+        images: receipt.verification.prepared?.images,
+        attestation: receipt.verification.worker,
+      });
     const marker = receipt.verification.marker;
     if (marker) {
       for (const name of [
         "dist/__publication.json",
-        ".cloudflare/output/v0/workers/default/assets/__publication.json",
+        `${output.assets}/__publication.json`,
       ]) {
-        const entry = entries.find(
-          (item) => item.name === name && !item.directory,
-        );
+        const entry = files.get(name);
         if (
           marker.path !== "/__publication.json" ||
           !entry ||
-          marker.size !== entry.bytes.length ||
-          marker.sha256 !== archiveChecksum(entry.bytes)
+          marker.size !== entry.length ||
+          marker.sha256 !== archiveChecksum(entry)
         )
-          throw new Error("Retained archive publication marker differs");
+          throw new PublicationArtifactError(
+            "Retained archive publication marker differs",
+          );
       }
     }
-    restorePublicationArchive(
-      Buffer.from(bytes),
-      receipt.artifact,
-      this.workspace,
-    );
+    if (restore)
+      restorePublicationArchive(bytes, receipt.artifact, this.workspace);
   }
 
   async capture(identity) {
@@ -313,50 +330,29 @@ export class CloudflareServing {
     }
   }
 
+  async uploadPrebuilt(artifact) {
+    const target =
+      this.mode === "preview"
+        ? ["previews", "deploy", "--preview-name", `pr-${this.pr}`]
+        : this.mode === "staging"
+          ? ["workers", "versions", "create"]
+          : ["deploy"];
+    const message = this.mode === "preview" ? [] : ["--message", artifact];
+    await this.execute(
+      process.execPath,
+      [cloudflareCLI, ...target, "--prebuilt", "--mode", this.mode, ...message],
+      { cwd: this.workspace, purpose: "deploy", token: this.token },
+    );
+  }
+
   async deploy(candidate) {
     const before = await this.metadata();
     if (this.verifiedPrior !== before.identity)
       throw new Error("Prior artifact must be verified before private upload");
     await this.gate(before);
-    await this.artifact(candidate);
-    const args =
-      this.mode === "preview"
-        ? [
-            "cf",
-            "previews",
-            "deploy",
-            `pr-${this.pr}`,
-            "--prebuilt",
-            "--mode",
-            "preview",
-          ]
-        : this.mode === "staging"
-          ? [
-              "cf",
-              "workers",
-              "versions",
-              "create",
-              "--prebuilt",
-              "--mode",
-              "staging",
-              "--message",
-              candidate.artifact,
-            ]
-          : [
-              "cf",
-              "deploy",
-              "--prebuilt",
-              "--mode",
-              this.mode,
-              "--message",
-              candidate.artifact,
-            ];
+    await this.validateArtifact(candidate, { restore: true });
     this.counters.deploymentAttempts++;
-    await this.execute("npx", args, {
-      cwd: this.workspace,
-      purpose: "deploy",
-      token: this.token,
-    });
+    await this.uploadPrebuilt(candidate.artifact);
     let uploadedId;
     if (this.mode === "staging") {
       uploadedId = await this.uploadedVersion(candidate.artifact);
@@ -377,12 +373,13 @@ export class CloudflareServing {
     return after.identity;
   }
 
-  async verify(receipt) {
+  async verify(receipt, { previouslyVerified = false } = {}) {
     const metadata = await this.metadata();
     if (metadata.identity !== receipt.deployment)
       throw new Error("Artifact receipt differs from the serving identity");
     await this.gate(metadata);
-    await this.artifact(receipt);
+    if (previouslyVerified) await this.retainedArtifact(receipt);
+    else await this.validateArtifact(receipt);
     this.counters.verifications++;
     if ((await this.identity()) !== receipt.deployment)
       throw new Error("Serving identity changed during exact verification");
@@ -393,25 +390,15 @@ export class CloudflareServing {
     if (!uuid.test(identity) || receipt.deployment !== identity)
       throw new Error("Prior rollback identity invalid");
     await this.gate(await this.metadata());
-    this.counters.rollbackAttempts++;
     if (this.mode === "preview") {
-      await this.artifact(receipt);
-      await this.execute(
-        "npx",
-        [
-          "cf",
-          "previews",
-          "deploy",
-          `pr-${this.pr}`,
-          "--prebuilt",
-          "--mode",
-          "preview",
-        ],
-        { cwd: this.workspace, purpose: "deploy", token: this.token },
-      );
+      await this.validateArtifact(receipt, { restore: true });
+      this.counters.rollbackAttempts++;
+      await this.uploadPrebuilt();
       this.counters.rollbacks++;
       return { ...receipt, deployment: await this.identity() };
     }
+    await this.retainedArtifact(receipt);
+    this.counters.rollbackAttempts++;
     await this.api(
       `/accounts/${this.account}/workers/scripts/${this.worker}/deployments`,
       {

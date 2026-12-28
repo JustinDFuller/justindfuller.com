@@ -1,7 +1,14 @@
-import { rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import {
+  rmSync,
+  mkdirSync,
+  lstatSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { publicationEnvironment } from "./obsidian-process.mjs";
+import { cloudflareOutputRoot } from "./obsidian-archive.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -15,6 +22,9 @@ if (!["production", "preview", "staging"].includes(values.mode))
 
 rmSync("dist", { recursive: true, force: true });
 mkdirSync(".cloudflare", { recursive: true });
+if (!lstatSync(".cloudflare").isDirectory())
+  throw new Error("Cloudflare build directory must be a directory");
+rmSync(cloudflareOutputRoot, { recursive: true, force: true });
 const images = values.overlay
   ? JSON.parse(readFileSync(values.overlay, "utf8")).images
   : {};
