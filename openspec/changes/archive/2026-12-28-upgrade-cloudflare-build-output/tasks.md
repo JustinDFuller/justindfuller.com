@@ -15,6 +15,7 @@
 
 - [x] 3.1 Run the hosted renderer and trusted handoff checks for all three targets. Confirm the public artifact excludes private synthetic content and record the passing job for the reviewed revision.
 
-## Workflow follow-up
+## Release verification
 
-- After authorization to merge and publish, verify production and staging from a fresh main run, then verify a v1 publish and recovery on an authorized Access-protected preview test target.
+- Production and staging both published and verified merge commit `3b771a6`. [Successful GitHub Actions run](https://github.com/JustinDFuller/justindfuller.com/actions/runs/52307032443)
+- The final PR run verified v1 preview rendering and handoff with synthetic content. The owner approved archiving without a separate live preview publish and rollback exercise. [Hosted CI run](https://github.com/JustinDFuller/justindfuller.com/actions/runs/52306110281)
