@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   workflowRequest,
   planWorkflow,
@@ -125,6 +129,45 @@ test("fork and Dependabot admission never reads GitHub metadata or enables priva
   assert.throws(() =>
     workflowRequest({}, { ...env, GITHUB_REPOSITORY: "other/site" }),
   );
+});
+
+test("the admission command accepts credential-free validation without granting preview access", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "obsidian-admission-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const eventPath = join(directory, "event.json");
+  const command = fileURLToPath(
+    new URL("./plan-obsidian-workflow.mjs", import.meta.url),
+  );
+  const requestEnv = {
+    ...env,
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_EVENT_PATH: eventPath,
+    GITHUB_REF: "refs/pull/403/merge",
+  };
+  for (const pullRequest of [
+    { ...pr, user: { login: "dependabot[bot]" } },
+    { ...pr, head: { ...pr.head, repo: { full_name: "fork/site" } } },
+  ]) {
+    await writeFile(eventPath, JSON.stringify({ pull_request: pullRequest }));
+    const result = spawnSync(process.execPath, [command], {
+      env: { ...requestEnv, GITHUB_ACTOR: pullRequest.user.login },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      version: 1,
+      kind: "preview",
+      validationOnly: true,
+      targets: [],
+    });
+  }
+  await writeFile(eventPath, JSON.stringify({ pull_request: pr }));
+  const result = spawnSync(process.execPath, [command], {
+    env: requestEnv,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
 });
 
 test("pull request target admission uses the same eligibility rules", async () => {
