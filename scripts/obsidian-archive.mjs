@@ -9,10 +9,51 @@ import {
   rmSync,
 } from "node:fs";
 import { resolve, dirname } from "node:path";
+import { PublicationArtifactError } from "./obsidian-process.mjs";
 
 const limit = 256 * 1024 * 1024;
 const archiveMagic = Buffer.from("OBSARC2\n");
-const roots = ["dist", ".cloudflare/output", ".cloudflare/site-manifest.json"];
+export const cloudflareOutputRoot = ".cloudflare/output";
+const roots = ["dist", cloudflareOutputRoot, ".cloudflare/site-manifest.json"];
+
+export function cloudflareBuildOutput(entries) {
+  const prefix = `${cloudflareOutputRoot}/`;
+  const root = `${prefix}v1`;
+  if (
+    entries.some(
+      ({ name }) =>
+        name.startsWith(prefix) &&
+        name !== root &&
+        !name.startsWith(`${root}/`),
+    )
+  )
+    throw new PublicationArtifactError(
+      "Cloudflare build output version differs",
+    );
+  const worker = `${root}/workers/default`;
+  return {
+    root,
+    config: `${root}/config.json`,
+    worker,
+    workerConfig: `${worker}/worker.config.json`,
+    assets: `${worker}/assets`,
+    bundle: `${worker}/bundle`,
+  };
+}
+
+export function artifactJSON(bytes) {
+  if (!bytes)
+    throw new PublicationArtifactError("Artifact configuration missing");
+  let value;
+  try {
+    value = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    throw new PublicationArtifactError("Artifact configuration invalid");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new PublicationArtifactError("Artifact configuration invalid");
+  return value;
+}
 export const archiveChecksum = (bytes) =>
   createHash("sha256").update(bytes).digest("hex");
 const allowed = (name) =>

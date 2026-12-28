@@ -141,9 +141,13 @@ async function main() {
   const eventPath = process.env.GITHUB_EVENT_PATH;
   if (!eventPath || (await stat(eventPath)).size > 2 * 1024 * 1024)
     throw new Error("Bounded workflow event required");
-  const event = JSON.parse(await readFile(eventPath, "utf8")),
-    github = publicationGitHub(process.env.GITHUB_TOKEN),
-    plan = await planWorkflow(event, process.env, github);
+  const event = JSON.parse(await readFile(eventPath, "utf8"));
+  const token = process.env.GITHUB_TOKEN;
+  const plan = await planWorkflow(event, process.env, {
+    pull: (number) => publicationGitHub(token).pull(number),
+  });
+  if (!plan.validationOnly && !token)
+    throw new Error("GitHub read authority required");
   if (
     process.argv.includes("--legacy-guard") &&
     !legacyWorkflowAllowed(plan, event, process.env)

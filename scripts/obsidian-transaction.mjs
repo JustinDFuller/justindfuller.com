@@ -70,7 +70,7 @@ export class PublicationTransaction {
       journal.phase === "verified" &&
       accepted.receipt.artifact === journal.candidate.artifact
     ) {
-      await this.serving.verify(accepted.receipt);
+      await this.serving.verify(accepted.receipt, { previouslyVerified: true });
       journal.phase = "promoted";
       await this.write(this.journalKey, journal);
       return;
@@ -114,7 +114,7 @@ export class PublicationTransaction {
     }
     if ((await this.serving.identity()) !== receipt.deployment)
       throw new Error("Rollback identity is unverified");
-    await this.serving.verify(receipt);
+    await this.serving.verify(receipt, { previouslyVerified: true });
     journal.prior.identity = receipt.deployment;
     journal.prior.receipt = receipt;
     journal.phase = "rollback_verified";
@@ -141,7 +141,7 @@ export class PublicationTransaction {
       previous.digest !== candidate.digest
     )
       return undefined;
-    await this.serving.verify(previous.receipt);
+    await this.serving.verify(previous.receipt, { previouslyVerified: true });
     if ((await this.serving.identity()) !== identity)
       throw new Error("Serving identity changed during no-op verification");
     const accepted = {
@@ -205,7 +205,9 @@ export class PublicationTransaction {
       !/^[a-f0-9]{64}$/.test(priorReceipt.artifact ?? "")
     )
       throw new Error("Prior deployment lacks a verified artifact receipt");
-    await this.serving.verify(priorReceipt);
+    await this.serving.verify(priorReceipt, {
+      previouslyVerified: Boolean(previous),
+    });
     let priorAccepted;
     if (previous) {
       priorAccepted = `rollback/accepted/${this.namespace}/${sha256(encoded(previous))}.json`;

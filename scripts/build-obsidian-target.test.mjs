@@ -24,6 +24,7 @@ import {
 import { downloadPrivateBuildInput } from "./download-obsidian-build.mjs";
 import { uploadPrivateBuild } from "./upload-obsidian-build.mjs";
 import { saveProtectedReport } from "./obsidian-reports.mjs";
+import { publicationFailureSummary } from "./obsidian-process.mjs";
 import { validateBuiltArtifact } from "./build-obsidian-target.mjs";
 
 const sha = "a".repeat(40),
@@ -96,10 +97,11 @@ async function fixture(t, mode = "staging", fault) {
         stdout: `${fault === "checkout" || (fault === "changed-code" && checks > 1) ? "9".repeat(40) : sha}\n`,
       };
     }
-    if (command === "npx") {
+    if (command === "./node_modules/.bin/cf") {
       assert.deepEqual(args, [
-        "cf",
-        "deploy",
+        ...(mode === "staging"
+          ? ["workers", "versions", "create"]
+          : ["deploy"]),
         "--prebuilt",
         "--mode",
         mode,
@@ -116,7 +118,9 @@ async function fixture(t, mode = "staging", fault) {
         version: 1,
         publication: fault === "marker" ? "0".repeat(64) : publication,
       }),
-      root = ".cloudflare/output/v0/workers/default/";
+      output = `.cloudflare/output/${fault === "unsupported" ? "v2" : fault === "old-preview" ? "v0" : "v1"}`,
+      root = `${output}/workers/default/`,
+      accountId = fault === "account" ? "e".repeat(32) : account;
     for (const prefix of ["dist/", `${root}assets/`]) {
       await put(`${prefix}__publication.json`, marker);
       await put(
@@ -133,15 +137,18 @@ async function fixture(t, mode = "staging", fault) {
       JSON.stringify({ pages: ["/"], assets: ["/__publication.json"] }),
     );
     await put(
-      ".cloudflare/output/v0/config.json",
+      `${output}/config.json`,
       JSON.stringify({
-        accountId: account,
+        ...(fault === "old-preview"
+          ? { accountId }
+          : { settings: { accountId } }),
         buildContext: {
           mode: fault === "mode" ? "production" : mode,
           isPreview: mode === "preview",
         },
       }),
     );
+    if (fault === "mixed") await put(".cloudflare/output/v0/config.json", "{}");
     await put(
       `${root}worker.config.json`,
       JSON.stringify({
@@ -206,7 +213,9 @@ test("build job reads an exact preparation and hands off only the validated chec
     assert.equal(result.codeSha, sha);
     assert.deepEqual(
       f.trace,
-      mode === "preview" ? ["git", "npm", "git"] : ["git", "npm", "npx", "git"],
+      mode === "preview"
+        ? ["git", "npm", "git"]
+        : ["git", "npm", "./node_modules/.bin/cf", "git"],
     );
     const tested = await downloadPreparationBundle(
       f.store,
@@ -317,19 +326,33 @@ test("credentialed uploader replaces hostile rendered runtime with independently
 });
 
 test("wrong checkout, render/dry-run failures, marker/config/asset mismatch never create tested handoffs", async (t) => {
+  for (const fault of ["checkout", "build", "dry-run", "changed-code"]) {
+    const f = await fixture(t, "staging", fault);
+    await assert.rejects(buildPublicationTarget(f));
+    assert.deepEqual(f.writes, [], fault);
+  }
   for (const fault of [
-    "checkout",
-    "build",
-    "dry-run",
-    "changed-code",
     "marker",
     "mode",
+    "account",
     "asset",
     "extra-asset",
     "binding",
+    "mixed",
+    "unsupported",
+    "old-preview",
   ]) {
-    const f = await fixture(t, "staging", fault);
-    await assert.rejects(buildPublicationTarget(f));
+    const f = await fixture(
+      t,
+      fault === "old-preview" ? "preview" : "staging",
+      fault,
+    );
+    await assert.rejects(buildPublicationTarget(f), (error) => {
+      assert.deepEqual(publicationFailureSummary(error), {
+        category: "artifact-rejected",
+      });
+      return true;
+    });
     assert.deepEqual(f.writes, [], fault);
   }
 });

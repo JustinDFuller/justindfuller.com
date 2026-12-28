@@ -84,7 +84,9 @@ export async function renderPrivateBuild({
       [
         ...isolatedRenderer(cwd, goRoot, goModCache),
         "./node_modules/.bin/cf",
-        "deploy",
+        ...(mode === "staging"
+          ? ["workers", "versions", "create"]
+          : ["deploy"]),
         "--prebuilt",
         "--mode",
         mode,
