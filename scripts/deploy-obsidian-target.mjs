@@ -16,7 +16,10 @@ import { currentPreview } from "./obsidian-workflow.mjs";
 import { publicationGitHub } from "./plan-obsidian-workflow.mjs";
 import { CloudflareServing } from "./obsidian-cloudflare.mjs";
 import { readPrivatePreparation } from "./prepare-obsidian-target.mjs";
-import { runPublicationCommand } from "./obsidian-process.mjs";
+import {
+  publicationFailureSummary,
+  runPublicationCommand,
+} from "./obsidian-process.mjs";
 import {
   compilePrivateWorker,
   validatePrivateWorkerArchive,
@@ -225,9 +228,10 @@ if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 )
-  await main().catch(() => {
+  await main().catch((error) => {
     console.error(
       "Tested artifact publication failed; inspect protected target state and credentials",
     );
+    console.error(JSON.stringify(publicationFailureSummary(error)));
     process.exitCode = 1;
   });

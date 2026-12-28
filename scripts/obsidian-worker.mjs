@@ -16,20 +16,17 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   archiveChecksum,
+  cloudflareBuildOutput,
+  cloudflareOutputRoot,
   createPublicationArchive,
   inspectPublicationArchive,
   restorePublicationArchive,
 } from "./obsidian-archive.mjs";
+import { PublicationArtifactError } from "./obsidian-process.mjs";
 
 const execFile = promisify(execFileCallback);
 const account = "9dce34804a27754a4ea66a5789827dfa";
 const sourceBucket = "justindfuller-obsidian-source";
-const workerDefault = ".cloudflare/output/v0/workers/default";
-const workerRoot = `${workerDefault}/`;
-const outputConfigPath = ".cloudflare/output/v0/config.json";
-const outputRoot = ".cloudflare/output";
-const workerConfigPath = `${workerRoot}worker.config.json`;
-const workerModulePath = `${workerRoot}bundle/private.js`;
 const imageKey = /^v1\/([a-f0-9]{64})\.(jpg|png|svg)$/;
 const imageFields = ["contentType", "key", "md5", "sha256", "size"];
 const attestationFields = [
@@ -128,7 +125,7 @@ function outputConfig(mode, accountId) {
     throw new Error("Trusted Worker account is invalid");
   return Buffer.from(
     JSON.stringify({
-      accountId,
+      settings: { accountId },
       buildContext: { isPreview: mode === "preview", mode },
     }),
   );
@@ -308,51 +305,39 @@ export async function compilePrivateWorker({
 export function validatePrivateWorkerArchive(bytes, checksum, compiled) {
   const attestation = verifyCompiled(compiled),
     entries = inspectPublicationArchive(bytes, checksum),
+    output = cloudflareBuildOutput(entries),
+    modulePath = `${output.bundle}/private.js`,
     files = new Map(
       entries
         .filter((entry) => !entry.directory)
         .map((entry) => [entry.name, entry.bytes]),
     ),
     outputEntries = entries.filter((entry) =>
-      entry.name.startsWith(`${outputRoot}/`),
-    ),
-    bundleEntries = entries.filter((entry) =>
-      entry.name.startsWith(`${workerRoot}bundle/`),
+      entry.name.startsWith(`${cloudflareOutputRoot}/`),
     ),
     permittedOutputDirectories = new Set([
-      outputRoot,
-      `${outputRoot}/v0`,
-      `${outputRoot}/v0/workers`,
-      workerDefault,
-      `${workerRoot}assets`,
-      `${workerRoot}bundle`,
+      output.root,
+      `${output.root}/workers`,
+      output.worker,
+      output.assets,
+      output.bundle,
     ]);
   if (
-    !files.get(outputConfigPath)?.equals(compiled.outputConfigBytes) ||
-    !files.get(workerModulePath)?.equals(compiled.moduleBytes) ||
-    !files.get(workerConfigPath)?.equals(compiled.configBytes) ||
+    !files.get(output.config)?.equals(compiled.outputConfigBytes) ||
+    !files.get(modulePath)?.equals(compiled.moduleBytes) ||
+    !files.get(output.workerConfig)?.equals(compiled.configBytes) ||
     outputEntries.some(
       (entry) =>
-        ![outputConfigPath, workerConfigPath, workerModulePath].includes(
+        ![output.config, output.workerConfig, modulePath].includes(
           entry.name,
         ) &&
-        !entry.name.startsWith(`${workerRoot}assets/`) &&
-        !permittedOutputDirectories.has(entry.name),
-    ) ||
-    JSON.stringify(
-      bundleEntries
-        .filter((entry) => !entry.directory)
-        .map((entry) => entry.name)
-        .sort(),
-    ) !== JSON.stringify([workerModulePath]) ||
-    bundleEntries.some(
-      (entry) =>
-        entry.directory &&
-        entry.name !== `${workerRoot}bundle` &&
-        entry.name !== `${workerRoot}bundle/`,
+        !entry.name.startsWith(`${output.assets}/`) &&
+        !(entry.directory && permittedOutputDirectories.has(entry.name)),
     )
   )
-    throw new Error("Private Worker archive differs from trusted compilation");
+    throw new PublicationArtifactError(
+      "Private Worker archive differs from trusted compilation",
+    );
   return attestation;
 }
 
@@ -363,14 +348,15 @@ export function validateRetainedPrivateWorkerArchive(
 ) {
   const allowlist = validateImages(images),
     entries = inspectPublicationArchive(bytes, checksum),
+    output = cloudflareBuildOutput(entries),
     files = new Map(
       entries
         .filter((entry) => !entry.directory)
         .map((entry) => [entry.name, entry.bytes]),
     ),
-    moduleBytes = files.get(workerModulePath),
-    configBytes = files.get(workerConfigPath),
-    outputConfigBytes = files.get(outputConfigPath);
+    moduleBytes = files.get(`${output.bundle}/private.js`),
+    configBytes = files.get(output.workerConfig),
+    outputConfigBytes = files.get(output.config);
   if (
     !plainObject(attestation) ||
     JSON.stringify(Object.keys(attestation).sort()) !==
@@ -407,7 +393,9 @@ export async function repackagePrivateWorkerArchive(
   { controlWorkspace } = {},
 ) {
   verifyCompiled(compiled);
-  inspectPublicationArchive(bytes, checksum);
+  const output = cloudflareBuildOutput(
+    inspectPublicationArchive(bytes, checksum),
+  );
   const root = await trustedRoot(controlWorkspace),
     privateRoot = resolve(root, ".obsidian-publish");
   try {
@@ -425,13 +413,13 @@ export async function repackagePrivateWorkerArchive(
   try {
     await chmod(directory, 0o700);
     restorePublicationArchive(bytes, checksum, directory);
-    const bundleDirectory = resolve(directory, `${workerRoot}bundle`),
-      outputDirectory = resolve(directory, outputRoot),
-      assetsDirectory = resolve(directory, `${workerRoot}assets`),
+    const bundleDirectory = resolve(directory, output.bundle),
+      outputDirectory = resolve(directory, cloudflareOutputRoot),
+      assetsDirectory = resolve(directory, output.assets),
       savedAssetsDirectory = resolve(directory, "saved-private-assets"),
-      configFile = resolve(directory, workerConfigPath),
-      moduleFile = resolve(directory, workerModulePath),
-      outputConfigFile = resolve(directory, outputConfigPath);
+      configFile = resolve(directory, output.workerConfig),
+      moduleFile = resolve(bundleDirectory, "private.js"),
+      outputConfigFile = resolve(directory, output.config);
     const assetInfo = await lstat(assetsDirectory);
     if (!assetInfo.isDirectory() || assetInfo.isSymbolicLink())
       throw new Error("Private Worker static assets are unavailable");
@@ -442,9 +430,7 @@ export async function repackagePrivateWorkerArchive(
       mode: 0o700,
     });
     await rename(savedAssetsDirectory, assetsDirectory);
-    await rm(bundleDirectory, { recursive: true, force: true });
     await mkdir(bundleDirectory, { recursive: true, mode: 0o700 });
-    await mkdir(dirname(outputConfigFile), { recursive: true, mode: 0o700 });
     await writeFile(outputConfigFile, compiled.outputConfigBytes, {
       mode: 0o600,
       flag: "wx",

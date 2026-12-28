@@ -15,19 +15,19 @@ const identity = "11111111-1111-1111-1111-111111111111";
 function makeArchive(mode, contents = "Git-only baseline") {
   const directory = mkdtempSync(join(tmpdir(), "obsidian-bootstrap-"));
   mkdirSync(join(directory, "dist"), { recursive: true });
-  mkdirSync(join(directory, ".cloudflare/output/v0/workers/default/assets"), {
+  mkdirSync(join(directory, ".cloudflare/output/v1/workers/default/assets"), {
     recursive: true,
   });
   writeFileSync(join(directory, "dist/index.html"), contents);
   writeFileSync(
-    join(directory, ".cloudflare/output/v0/config.json"),
+    join(directory, ".cloudflare/output/v1/config.json"),
     JSON.stringify({
-      accountId: account,
+      settings: { accountId: account },
       buildContext: { mode, isPreview: mode === "preview" },
     }),
   );
   writeFileSync(
-    join(directory, ".cloudflare/output/v0/workers/default/worker.config.json"),
+    join(directory, ".cloudflare/output/v1/workers/default/worker.config.json"),
     JSON.stringify({
       name:
         mode === "staging"

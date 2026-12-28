@@ -8,6 +8,7 @@ import {
   rmSync,
 } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import {
   CloudflareServing,
@@ -26,11 +27,17 @@ const account = "a".repeat(32),
 const priorId = "11111111-1111-1111-1111-111111111111",
   candidateId = "22222222-2222-2222-2222-222222222222",
   restoredId = "33333333-3333-3333-3333-333333333333";
-function archive(directory, mode, nonce) {
+const stableCLI = fileURLToPath(
+  new URL("../node_modules/cf/bin/cf", import.meta.url),
+);
+
+function archive(directory, mode, nonce, version) {
+  const output = `.cloudflare/output/${version}`;
+  const workerRoot = `${output}/workers/default`;
   rmSync(join(directory, "dist"), { recursive: true, force: true });
   rmSync(join(directory, ".cloudflare"), { recursive: true, force: true });
   mkdirSync(join(directory, "dist"), { recursive: true });
-  mkdirSync(join(directory, ".cloudflare/output/v0/workers/default/assets"), {
+  mkdirSync(join(directory, `${workerRoot}/assets`), {
     recursive: true,
   });
   const bytes = Buffer.from(
@@ -38,18 +45,20 @@ function archive(directory, mode, nonce) {
   );
   for (const path of [
     "dist/__publication.json",
-    ".cloudflare/output/v0/workers/default/assets/__publication.json",
+    `${workerRoot}/assets/__publication.json`,
   ])
     writeFileSync(join(directory, path), bytes);
   writeFileSync(
-    join(directory, ".cloudflare/output/v0/config.json"),
+    join(directory, `${output}/config.json`),
     JSON.stringify({
-      accountId: account,
+      ...(version === "v0"
+        ? { accountId: account }
+        : { settings: { accountId: account } }),
       buildContext: { mode, isPreview: mode === "preview" },
     }),
   );
   writeFileSync(
-    join(directory, ".cloudflare/output/v0/workers/default/worker.config.json"),
+    join(directory, `${workerRoot}/worker.config.json`),
     JSON.stringify({
       name:
         mode === "staging"
@@ -87,10 +96,13 @@ function archive(directory, mode, nonce) {
   };
 }
 
-function fixture(mode = "production", { versions } = {}) {
+function fixture(
+  mode = "production",
+  { versions, priorFormat = "v1", nextFormat = "v1" } = {},
+) {
   const directory = mkdtempSync(join(tmpdir(), "obsidian-cloudflare-"));
-  const prior = archive(directory, mode, "e"),
-    next = archive(directory, mode, "f"),
+  const prior = archive(directory, mode, "e", priorFormat),
+    next = archive(directory, mode, "f", nextFormat),
     objects = new Map([
       [prior.receipt.archive, prior.tar],
       [next.receipt.archive, next.tar],
@@ -224,13 +236,17 @@ function fixture(mode = "production", { versions } = {}) {
     }
     throw new Error(`unexpected request to ${url.hostname}`);
   };
-  const execute = async (_command, args, options) => {
-    commands.push({ args, purpose: options.purpose });
+  const execute = async (command, args, options) => {
+    commands.push({ command, args, purpose: options.purpose });
     if (options.purpose === "deploy") {
       assert.equal(options.token, "deployment-token");
       const restoring = readFileSync(
         join(directory, "dist/__publication.json"),
       ).equals(prior.bytes);
+      assert.deepEqual(
+        createPublicationArchive(directory),
+        restoring ? prior.tar : next.tar,
+      );
       if (mode !== "staging") live = restoring ? restoredId : candidateId;
       if (!restoring && lostDeploy) throw new Error("private stdout canary");
       return { stdout: "" };
@@ -302,7 +318,21 @@ test("Cloudflare production deploys the retained tested archive and restores the
     ]);
     assert.equal(f.serving.counters.verifications, 3);
     assert.deepEqual([...f.hosts], ["api.cloudflare.com"]);
-    assert.equal(f.commands.filter((c) => c.purpose !== "deploy").length, 0);
+    assert.deepEqual(f.commands, [
+      {
+        command: process.execPath,
+        purpose: "deploy",
+        args: [
+          stableCLI,
+          "deploy",
+          "--prebuilt",
+          "--mode",
+          "production",
+          "--message",
+          f.next.receipt.artifact,
+        ],
+      },
+    ]);
   } finally {
     rmSync(f.directory, { recursive: true, force: true });
   }
@@ -317,7 +347,7 @@ test("Cloudflare staging uploads a version before assigning 100 percent traffic"
     assert.deepEqual(
       f.commands.find((command) => command.purpose === "deploy").args,
       [
-        "cf",
+        stableCLI,
         "workers",
         "versions",
         "create",
@@ -574,6 +604,186 @@ test("a deployment that Cloudflare reports as failed restores the prior version 
   } finally {
     rmSync(f.directory, { recursive: true, force: true });
   }
+});
+
+test("the first v1 publication can replace a previously verified v0 deployment", async (t) => {
+  for (const mode of ["production", "staging", "preview"]) {
+    const f = fixture(mode, { priorFormat: "v0" });
+    t.after(() => rmSync(f.directory, { recursive: true, force: true }));
+    const namespace = mode === "preview" ? "pr/403" : mode;
+    const tx = new PublicationTransaction(f.store, f.serving, namespace);
+    await tx.write(tx.currentKey, {
+      version: 1,
+      namespace,
+      code: "d".repeat(64),
+      digest: "e".repeat(64),
+      archive: f.prior.receipt.archive,
+      receipt: f.prior.receipt,
+    });
+    const { archive, artifact, verification } = f.next.receipt;
+    const result = await tx.publish({
+      source: "a".repeat(64),
+      code: "b".repeat(64),
+      digest: "c".repeat(64),
+      state: { mode },
+      archive,
+      artifact,
+      verification,
+    });
+    assert.equal(result.accepted.receipt.artifact, artifact);
+    assert.equal(f.live(), candidateId);
+    assert.equal(f.commands.length, 1);
+    assert.equal(f.commands[0].args[0], stableCLI);
+  }
+});
+
+test("an altered archive cannot establish a previously verified serving baseline", async (t) => {
+  const f = fixture("staging", { priorFormat: "v0" });
+  t.after(() => rmSync(f.directory, { recursive: true, force: true }));
+  await f.store.put(f.prior.receipt.archive, Buffer.from("altered fixture"));
+  await assert.rejects(
+    f.serving.verify(f.prior.receipt, { previouslyVerified: true }),
+    /Retained tested artifact unavailable/,
+  );
+  await assert.rejects(f.serving.deploy(f.next.receipt), /Prior artifact/);
+  assert.deepEqual(f.commands, []);
+});
+
+test("recovery uses the serving version for sites and re-uploads a verified v1 preview", async (t) => {
+  for (const [mode, priorFormat] of [
+    ["production", "v0"],
+    ["staging", "v0"],
+    ["preview", "v1"],
+  ]) {
+    const f = fixture(mode, { priorFormat });
+    t.after(() => rmSync(f.directory, { recursive: true, force: true }));
+    const namespace = mode === "preview" ? "pr/403" : mode;
+    const tx = new PublicationTransaction(f.store, f.serving, namespace);
+    const prior = {
+      version: 1,
+      namespace,
+      code: "d".repeat(64),
+      digest: "e".repeat(64),
+      archive: f.prior.receipt.archive,
+      receipt: f.prior.receipt,
+    };
+    await tx.write(tx.currentKey, prior);
+    const verify = f.serving.verify.bind(f.serving);
+    f.serving.verify = async (receipt, options) => {
+      await verify(receipt, options);
+      if (receipt.artifact === f.next.receipt.artifact)
+        throw new Error("fixture verification failed");
+    };
+    const { archive, artifact, verification } = f.next.receipt;
+    await assert.rejects(
+      tx.publish({
+        source: "a".repeat(64),
+        code: "b".repeat(64),
+        digest: "c".repeat(64),
+        state: { mode },
+        archive,
+        artifact,
+        verification,
+      }),
+      /prior deployment restored and verified/,
+    );
+    const expected = mode === "preview" ? restoredId : priorId;
+    assert.equal(f.live(), expected);
+    assert.deepEqual(await tx.read(tx.currentKey), {
+      ...prior,
+      receipt: { ...prior.receipt, deployment: expected },
+    });
+    assert.equal((await tx.read(tx.journalKey)).phase, "rolled_back");
+    assert.equal(f.commands[0].args[0], stableCLI);
+    if (mode === "preview") {
+      const previewArgs = [
+        "previews",
+        "deploy",
+        "--preview-name",
+        "pr-403",
+        "--prebuilt",
+        "--mode",
+        "preview",
+      ];
+      assert.deepEqual(
+        f.commands.map(({ args }) => args),
+        [
+          [stableCLI, ...previewArgs],
+          [stableCLI, ...previewArgs],
+        ],
+      );
+      assert.deepEqual(f.writes, []);
+    } else {
+      assert.equal(f.commands.length, 1);
+      assert.deepEqual(f.writes.at(-1).versions, [
+        { version_id: priorId, percentage: 100 },
+      ]);
+    }
+  }
+});
+
+test("a failed preview refresh cannot re-upload the previous v0 archive", async (t) => {
+  const f = fixture("preview", { priorFormat: "v0" });
+  t.after(() => rmSync(f.directory, { recursive: true, force: true }));
+  const tx = new PublicationTransaction(f.store, f.serving, "pr/403");
+  const prior = {
+    version: 1,
+    namespace: "pr/403",
+    code: "d".repeat(64),
+    digest: "e".repeat(64),
+    archive: f.prior.receipt.archive,
+    receipt: f.prior.receipt,
+  };
+  await tx.write(tx.currentKey, prior);
+  const verify = f.serving.verify.bind(f.serving);
+  f.serving.verify = async (receipt, options) => {
+    await verify(receipt, options);
+    if (receipt.artifact === f.next.receipt.artifact)
+      throw new Error("fixture verification failed");
+  };
+  const { archive, artifact, verification } = f.next.receipt;
+  await assert.rejects(
+    tx.publish({
+      source: "a".repeat(64),
+      code: "b".repeat(64),
+      digest: "c".repeat(64),
+      state: { mode: "preview" },
+      archive,
+      artifact,
+      verification,
+    }),
+    /rollback is unverified/,
+  );
+  assert.equal(f.commands.length, 1);
+  assert.equal(f.commands[0].args[0], stableCLI);
+  assert.equal((await tx.read(tx.journalKey)).phase, "incident");
+  assert.deepEqual(await tx.read(tx.currentKey), prior);
+});
+
+test("a rejected candidate cannot upload or advance accepted state", async (t) => {
+  const f = fixture("preview", { nextFormat: "v0" });
+  t.after(() => rmSync(f.directory, { recursive: true, force: true }));
+  const tx = new PublicationTransaction(f.store, f.serving, "pr/403");
+  const { archive, artifact, verification } = f.next.receipt;
+  await assert.rejects(
+    tx.publish(
+      {
+        source: "a".repeat(64),
+        code: "b".repeat(64),
+        digest: "c".repeat(64),
+        state: { mode: "preview" },
+        archive,
+        artifact,
+        verification,
+      },
+      { bootstrap: true },
+    ),
+    /prior deployment restored and verified/,
+  );
+  assert.equal(await tx.read(tx.currentKey), undefined);
+  assert.equal(f.live(), priorId);
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(f.writes, []);
 });
 
 test("artifact account and production/private routing boundaries are validated before deployment", () => {

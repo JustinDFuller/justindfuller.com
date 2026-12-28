@@ -7,8 +7,13 @@ import {
 } from "./obsidian-pipeline.mjs";
 import { targetNamespace } from "./obsidian-transaction.mjs";
 import { saveProtectedReport } from "./obsidian-reports.mjs";
-import { runPublicationCommand } from "./obsidian-process.mjs";
 import {
+  PublicationArtifactError,
+  publicationFailureSummary,
+  runPublicationCommand,
+} from "./obsidian-process.mjs";
+import {
+  artifactJSON,
   createPublicationArchive,
   archiveChecksum,
 } from "./obsidian-archive.mjs";
@@ -50,42 +55,39 @@ export function validateBuiltArtifact(
   checksum,
   { account, mode, publication },
 ) {
-  const entries = validateDeploymentArchive(bytes, checksum, { account, mode }),
-    files = new Map(
-      entries
-        .filter((entry) => !entry.directory)
-        .map((entry) => [entry.name, entry.bytes]),
-    ),
-    marker = Buffer.from(JSON.stringify({ version: 1, publication }));
+  const { output, files, worker } = validateDeploymentArchive(bytes, checksum, {
+    account,
+    mode,
+  });
+  const marker = Buffer.from(JSON.stringify({ version: 1, publication }));
+  const assetRoot = `${output.assets}/`;
   if (!/^[a-f0-9]{64}$/.test(publication ?? ""))
-    throw new Error("Exact artifact publication marker required");
+    throw new PublicationArtifactError(
+      "Exact artifact publication marker required",
+    );
   for (const path of [
     "dist/__publication.json",
-    ".cloudflare/output/v0/workers/default/assets/__publication.json",
+    `${assetRoot}__publication.json`,
   ])
     if (!files.get(path)?.equals(marker))
-      throw new Error("Tested artifact marker differs");
+      throw new PublicationArtifactError("Tested artifact marker differs");
   for (const [path, body] of files)
     if (
       path.startsWith("dist/") &&
       !["dist/_headers", "dist/_redirects"].includes(path) &&
-      !files
-        .get(`.cloudflare/output/v0/workers/default/assets/${path.slice(5)}`)
-        ?.equals(body)
+      !files.get(`${assetRoot}${path.slice(5)}`)?.equals(body)
     )
-      throw new Error("Tested Worker assets differ from rendered output");
-  const assetRoot = ".cloudflare/output/v0/workers/default/assets/";
+      throw new PublicationArtifactError(
+        "Tested Worker assets differ from rendered output",
+      );
   for (const [path, body] of files)
     if (
       path.startsWith(assetRoot) &&
       !files.get(`dist/${path.slice(assetRoot.length)}`)?.equals(body)
     )
-      throw new Error("Worker artifact contains an unrendered asset");
-  const worker = JSON.parse(
-    files
-      .get(".cloudflare/output/v0/workers/default/worker.config.json")
-      .toString("utf8"),
-  );
+      throw new PublicationArtifactError(
+        "Worker artifact contains an unrendered asset",
+      );
   if (
     mode !== "production" &&
     (JSON.stringify(Object.keys(worker.env ?? {}).sort()) !==
@@ -96,16 +98,18 @@ export function validateBuiltArtifact(
       worker.env.OBSIDIAN_SOURCE.name !== "justindfuller-obsidian-source" ||
       Object.keys(worker.env.OBSIDIAN_SOURCE).length !== 2)
   )
-    throw new Error("Private artifact runtime binding boundary differs");
-  const manifest = JSON.parse(
-    files.get(".cloudflare/site-manifest.json").toString("utf8"),
-  );
+    throw new PublicationArtifactError(
+      "Private artifact runtime binding boundary differs",
+    );
+  const manifest = artifactJSON(files.get(".cloudflare/site-manifest.json"));
   if (
     !Array.isArray(manifest.pages) ||
     !Array.isArray(manifest.assets) ||
     (mode === "production" && (manifest.privateImages?.length ?? 0))
   )
-    throw new Error("Tested artifact manifest boundary differs");
+    throw new PublicationArtifactError(
+      "Tested artifact manifest boundary differs",
+    );
   return {
     path: "/__publication.json",
     size: marker.length,
@@ -159,8 +163,16 @@ export async function buildPublicationTarget({
   );
   if (mode !== "preview")
     await execute(
-      "npx",
-      ["cf", "deploy", "--prebuilt", "--mode", mode, "--dry-run"],
+      "./node_modules/.bin/cf",
+      [
+        ...(mode === "staging"
+          ? ["workers", "versions", "create"]
+          : ["deploy"]),
+        "--prebuilt",
+        "--mode",
+        mode,
+        "--dry-run",
+      ],
       { cwd, purpose: "build" },
     );
   const after = await execute("git", ["rev-parse", "HEAD"], {
@@ -274,9 +286,10 @@ if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 )
-  await main().catch(() => {
+  await main().catch((error) => {
     console.error(
       "Private artifact build failed; publication was not deployed",
     );
+    console.error(JSON.stringify(publicationFailureSummary(error)));
     process.exitCode = 1;
   });
