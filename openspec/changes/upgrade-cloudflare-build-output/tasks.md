@@ -13,7 +13,7 @@
 
 ## 3. End-to-end verification
 
-- [ ] 3.1 Run the hosted renderer and trusted handoff checks for all three targets. Confirm the public artifact excludes private synthetic content and record the passing job for the reviewed revision.
+- [x] 3.1 Run the hosted renderer and trusted handoff checks for all three targets. Confirm the public artifact excludes private synthetic content and record the passing job for the reviewed revision.
 
 ## Workflow follow-up
 
