@@ -30,12 +30,6 @@ const priorId = "11111111-1111-1111-1111-111111111111",
 const stableCLI = fileURLToPath(
   new URL("../node_modules/cf/bin/cf", import.meta.url),
 );
-const legacyCLI = fileURLToPath(
-  new URL(
-    "../tools/obsidian-image-publisher/node_modules/cf-legacy/bin/cf",
-    import.meta.url,
-  ),
-);
 
 function archive(directory, mode, nonce, version) {
   const output = `.cloudflare/output/${version}`;
@@ -102,9 +96,12 @@ function archive(directory, mode, nonce, version) {
   };
 }
 
-function fixture(mode = "production", { versions, nextFormat = "v1" } = {}) {
+function fixture(
+  mode = "production",
+  { versions, priorFormat = "v1", nextFormat = "v1" } = {},
+) {
   const directory = mkdtempSync(join(tmpdir(), "obsidian-cloudflare-"));
-  const prior = archive(directory, mode, "e", "v0"),
+  const prior = archive(directory, mode, "e", priorFormat),
     next = archive(directory, mode, "f", nextFormat),
     objects = new Map([
       [prior.receipt.archive, prior.tar],
@@ -609,9 +606,56 @@ test("a deployment that Cloudflare reports as failed restores the prior version 
   }
 });
 
-test("failed verification of a v1 release preserves accepted v0 state across all targets", async (t) => {
+test("the first v1 publication can replace a previously verified v0 deployment", async (t) => {
   for (const mode of ["production", "staging", "preview"]) {
-    const f = fixture(mode);
+    const f = fixture(mode, { priorFormat: "v0" });
+    t.after(() => rmSync(f.directory, { recursive: true, force: true }));
+    const namespace = mode === "preview" ? "pr/403" : mode;
+    const tx = new PublicationTransaction(f.store, f.serving, namespace);
+    await tx.write(tx.currentKey, {
+      version: 1,
+      namespace,
+      code: "d".repeat(64),
+      digest: "e".repeat(64),
+      archive: f.prior.receipt.archive,
+      receipt: f.prior.receipt,
+    });
+    const { archive, artifact, verification } = f.next.receipt;
+    const result = await tx.publish({
+      source: "a".repeat(64),
+      code: "b".repeat(64),
+      digest: "c".repeat(64),
+      state: { mode },
+      archive,
+      artifact,
+      verification,
+    });
+    assert.equal(result.accepted.receipt.artifact, artifact);
+    assert.equal(f.live(), candidateId);
+    assert.equal(f.commands.length, 1);
+    assert.equal(f.commands[0].args[0], stableCLI);
+  }
+});
+
+test("an altered archive cannot establish a previously verified serving baseline", async (t) => {
+  const f = fixture("staging", { priorFormat: "v0" });
+  t.after(() => rmSync(f.directory, { recursive: true, force: true }));
+  await f.store.put(f.prior.receipt.archive, Buffer.from("altered fixture"));
+  await assert.rejects(
+    f.serving.verify(f.prior.receipt, { previouslyVerified: true }),
+    /Retained tested artifact unavailable/,
+  );
+  await assert.rejects(f.serving.deploy(f.next.receipt), /Prior artifact/);
+  assert.deepEqual(f.commands, []);
+});
+
+test("recovery uses the serving version for sites and re-uploads a verified v1 preview", async (t) => {
+  for (const [mode, priorFormat] of [
+    ["production", "v0"],
+    ["staging", "v0"],
+    ["preview", "v1"],
+  ]) {
+    const f = fixture(mode, { priorFormat });
     t.after(() => rmSync(f.directory, { recursive: true, force: true }));
     const namespace = mode === "preview" ? "pr/403" : mode;
     const tx = new PublicationTransaction(f.store, f.serving, namespace);
@@ -625,8 +669,8 @@ test("failed verification of a v1 release preserves accepted v0 state across all
     };
     await tx.write(tx.currentKey, prior);
     const verify = f.serving.verify.bind(f.serving);
-    f.serving.verify = async (receipt) => {
-      await verify(receipt);
+    f.serving.verify = async (receipt, options) => {
+      await verify(receipt, options);
       if (receipt.artifact === f.next.receipt.artifact)
         throw new Error("fixture verification failed");
     };
@@ -665,7 +709,7 @@ test("failed verification of a v1 release preserves accepted v0 state across all
         f.commands.map(({ args }) => args),
         [
           [stableCLI, ...previewArgs],
-          [legacyCLI, ...previewArgs],
+          [stableCLI, ...previewArgs],
         ],
       );
       assert.deepEqual(f.writes, []);
@@ -678,33 +722,48 @@ test("failed verification of a v1 release preserves accepted v0 state across all
   }
 });
 
-test("valid pinned v0 preview candidates use the installed legacy uploader", async (t) => {
-  const f = fixture("preview", { nextFormat: "v0" });
+test("a failed preview refresh cannot re-upload the previous v0 archive", async (t) => {
+  const f = fixture("preview", { priorFormat: "v0" });
   t.after(() => rmSync(f.directory, { recursive: true, force: true }));
-  await f.serving.verify(f.prior.receipt);
-  assert.equal(await f.serving.deploy(f.next.receipt), candidateId);
-  assert.deepEqual(f.commands, [
-    {
-      command: process.execPath,
-      args: [
-        legacyCLI,
-        "previews",
-        "deploy",
-        "--preview-name",
-        "pr-403",
-        "--prebuilt",
-        "--mode",
-        "preview",
-      ],
-      purpose: "deploy",
-    },
-  ]);
+  const tx = new PublicationTransaction(f.store, f.serving, "pr/403");
+  const prior = {
+    version: 1,
+    namespace: "pr/403",
+    code: "d".repeat(64),
+    digest: "e".repeat(64),
+    archive: f.prior.receipt.archive,
+    receipt: f.prior.receipt,
+  };
+  await tx.write(tx.currentKey, prior);
+  const verify = f.serving.verify.bind(f.serving);
+  f.serving.verify = async (receipt, options) => {
+    await verify(receipt, options);
+    if (receipt.artifact === f.next.receipt.artifact)
+      throw new Error("fixture verification failed");
+  };
+  const { archive, artifact, verification } = f.next.receipt;
+  await assert.rejects(
+    tx.publish({
+      source: "a".repeat(64),
+      code: "b".repeat(64),
+      digest: "c".repeat(64),
+      state: { mode: "preview" },
+      archive,
+      artifact,
+      verification,
+    }),
+    /rollback is unverified/,
+  );
+  assert.equal(f.commands.length, 1);
+  assert.equal(f.commands[0].args[0], stableCLI);
+  assert.equal((await tx.read(tx.journalKey)).phase, "incident");
+  assert.deepEqual(await tx.read(tx.currentKey), prior);
 });
 
 test("a rejected candidate cannot upload or advance accepted state", async (t) => {
-  const f = fixture("staging", { nextFormat: "v0" });
+  const f = fixture("preview", { nextFormat: "v0" });
   t.after(() => rmSync(f.directory, { recursive: true, force: true }));
-  const tx = new PublicationTransaction(f.store, f.serving, "staging");
+  const tx = new PublicationTransaction(f.store, f.serving, "pr/403");
   const { archive, artifact, verification } = f.next.receipt;
   await assert.rejects(
     tx.publish(
@@ -712,7 +771,7 @@ test("a rejected candidate cannot upload or advance accepted state", async (t) =
         source: "a".repeat(64),
         code: "b".repeat(64),
         digest: "c".repeat(64),
-        state: { mode: "staging" },
+        state: { mode: "preview" },
         archive,
         artifact,
         verification,

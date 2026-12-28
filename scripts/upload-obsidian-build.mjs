@@ -106,7 +106,7 @@ export async function uploadPrivateBuild({
     bytes.length !== rendered.bytes
   )
     throw new Error("Rendered archive bytes differ from the tested identity");
-  const { marker, outputVersion } = validateBuiltArtifact(bytes, checksum, {
+  const marker = validateBuiltArtifact(bytes, checksum, {
     account,
     mode,
     publication: input.publication,
@@ -121,7 +121,6 @@ export async function uploadPrivateBuild({
     const compiled = await compilePrivateWorker({
         account,
         mode,
-        outputVersion,
         images: bundle.candidate.verification.prepared.images,
         controlWorkspace,
       }),

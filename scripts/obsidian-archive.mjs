@@ -18,20 +18,20 @@ const roots = ["dist", cloudflareOutputRoot, ".cloudflare/site-manifest.json"];
 
 export function cloudflareBuildOutput(entries) {
   const prefix = `${cloudflareOutputRoot}/`;
-  const versions = new Set(
-    entries
-      .filter(({ name }) => name.startsWith(prefix))
-      .map(({ name }) => name.slice(prefix.length).split("/")[0]),
-  );
-  const [version] = versions;
-  if (versions.size !== 1 || !["v0", "v1"].includes(version))
+  const root = `${prefix}v1`;
+  if (
+    entries.some(
+      ({ name }) =>
+        name.startsWith(prefix) &&
+        name !== root &&
+        !name.startsWith(`${root}/`),
+    )
+  )
     throw new PublicationArtifactError(
       "Cloudflare build output version differs",
     );
-  const root = `${prefix}${version}`;
   const worker = `${root}/workers/default`;
   return {
-    version,
     root,
     config: `${root}/config.json`,
     worker,

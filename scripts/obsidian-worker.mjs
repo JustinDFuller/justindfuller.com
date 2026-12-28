@@ -120,16 +120,12 @@ function workerConfig(mode) {
   );
 }
 
-function outputConfig(mode, accountId, outputVersion) {
+function outputConfig(mode, accountId) {
   if (!/^[a-f0-9]{32}$/.test(accountId ?? ""))
     throw new Error("Trusted Worker account is invalid");
-  if (!["v0", "v1"].includes(outputVersion))
-    throw new PublicationArtifactError(
-      "Trusted Worker build output version differs",
-    );
   return Buffer.from(
     JSON.stringify({
-      ...(outputVersion === "v0" ? { accountId } : { settings: { accountId } }),
+      settings: { accountId },
       buildContext: { isPreview: mode === "preview", mode },
     }),
   );
@@ -171,7 +167,6 @@ function makeAttestation(
   configBytes,
   outputConfigBytes,
   allowlistBytes,
-  outputVersion,
 ) {
   const attestation = {
     version: 1,
@@ -185,7 +180,6 @@ function makeAttestation(
   };
   return {
     ...attestation,
-    outputVersion,
     moduleBytes: Buffer.from(moduleBytes),
     configBytes: Buffer.from(configBytes),
     outputConfigBytes: Buffer.from(outputConfigBytes),
@@ -212,7 +206,7 @@ function verifyCompiled(compiled) {
     digest(compiled.outputConfigBytes) !== compiled.outputConfigHash ||
     !compiled.configBytes.equals(workerConfig(compiled.mode)) ||
     !compiled.outputConfigBytes.equals(
-      outputConfig(compiled.mode, compiled.account, compiled.outputVersion),
+      outputConfig(compiled.mode, compiled.account),
     ) ||
     !plainObject(attestation) ||
     JSON.stringify(Object.keys(attestation).sort()) !==
@@ -234,7 +228,6 @@ export async function compilePrivateWorker({
   mode,
   images,
   account: accountId = account,
-  outputVersion = "v0",
   controlWorkspace,
 }) {
   const root = await trustedRoot(controlWorkspace),
@@ -246,7 +239,7 @@ export async function compilePrivateWorker({
     require = createRequire(packageRoot),
     esbuild = require("esbuild"),
     configBytes = workerConfig(mode),
-    outputConfigBytes = outputConfig(mode, accountId, outputVersion),
+    outputConfigBytes = outputConfig(mode, accountId),
     controlSha = await controlCommit(root);
   const result = await esbuild.build({
     absWorkingDir: root,
@@ -306,7 +299,6 @@ export async function compilePrivateWorker({
     configBytes,
     outputConfigBytes,
     allowlist.bytes,
-    outputVersion,
   );
 }
 
@@ -331,7 +323,6 @@ export function validatePrivateWorkerArchive(bytes, checksum, compiled) {
       output.bundle,
     ]);
   if (
-    output.version !== compiled.outputVersion ||
     !files.get(output.config)?.equals(compiled.outputConfigBytes) ||
     !files.get(modulePath)?.equals(compiled.moduleBytes) ||
     !files.get(output.workerConfig)?.equals(compiled.configBytes) ||
@@ -387,7 +378,6 @@ export function validateRetainedPrivateWorkerArchive(
     throw new Error("Retained private Worker attestation is invalid");
   const compiled = {
     ...attestation,
-    outputVersion: output.version,
     moduleBytes: Buffer.from(moduleBytes),
     configBytes: Buffer.from(configBytes),
     outputConfigBytes: Buffer.from(outputConfigBytes),
@@ -406,10 +396,6 @@ export async function repackagePrivateWorkerArchive(
   const output = cloudflareBuildOutput(
     inspectPublicationArchive(bytes, checksum),
   );
-  if (output.version !== compiled.outputVersion)
-    throw new PublicationArtifactError(
-      "Rendered and trusted Worker build output versions differ",
-    );
   const root = await trustedRoot(controlWorkspace),
     privateRoot = resolve(root, ".obsidian-publish");
   try {

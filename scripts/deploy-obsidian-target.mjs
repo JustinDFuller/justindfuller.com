@@ -80,15 +80,11 @@ export async function deployPublicationTarget({
         candidate.artifact,
       ),
     ),
-    { marker, outputVersion } = validateBuiltArtifact(
-      bytes,
-      candidate.artifact,
-      {
-        account,
-        mode,
-        publication: artifactPublication(namespace, run, candidate),
-      },
-    );
+    marker = validateBuiltArtifact(bytes, candidate.artifact, {
+      account,
+      mode,
+      publication: artifactPublication(namespace, run, candidate),
+    });
   if (
     bytes.length !== testedArtifact.bytes ||
     JSON.stringify(marker) !== JSON.stringify(candidate.verification.marker)
@@ -98,7 +94,6 @@ export async function deployPublicationTarget({
     const compiled = await compilePrivateWorker({
         account,
         mode,
-        outputVersion,
         images: candidate.verification.prepared.images,
         controlWorkspace,
       }),

@@ -102,7 +102,7 @@ export async function renderPrivateBuild({
     throw new Error("Build code changed before private artifact handoff");
   const bytes = createPublicationArchive(cwd),
     checksum = archiveChecksum(bytes),
-    { marker } = validateBuiltArtifact(bytes, checksum, {
+    marker = validateBuiltArtifact(bytes, checksum, {
       account,
       mode,
       publication: input.publication,

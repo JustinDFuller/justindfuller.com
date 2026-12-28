@@ -110,7 +110,6 @@ async function fixture(t, mode = "staging") {
       account,
       mode,
       images: {},
-      outputVersion: "v1",
     });
     await put(`${root}worker.config.json`, compiled.configBytes);
     await put(`${root}bundle/private.js`, compiled.moduleBytes);

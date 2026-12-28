@@ -261,8 +261,8 @@ test(
             account,
             mode,
             publication,
-          }).outputVersion,
-          "v1",
+          }).path,
+          "/__publication.json",
         );
         assert.ok(
           entries.some(({ bytes }) =>

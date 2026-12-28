@@ -2,37 +2,28 @@
 
 ## Context
 
-The publisher hands a checksummed archive from the isolated renderer to trusted upload and deployment jobs. The deployment job also reads archives referenced by accepted state and recovery journals. Production and staging can reactivate an existing Worker version. A native preview rollback can require uploading its previous archive again.
-
-In a temporary checkout, `cf` 1.4.0 and Wrangler 4.177.0 built existing Git content for production, staging and preview. The preview output recorded `isPreview: true` and kept the intended bindings. The staging upload dry run passed, and the preview dry run accepted the new naming flag. These checks exercised the tools before the publisher's archive validation and trusted repackaging.
+The publisher passes a checksummed archive from the isolated renderer to trusted upload and deployment jobs. Production and staging reactivate an existing Cloudflare Worker version for rollback. A native preview rollback uploads its previous archive again.
 
 ## Goals and scope
 
-Keep the archive container, checksum, receipts and state references compatible across the toolchain upgrade. Preserve existing target resolution, network isolation, Access checks and recovery rules. Changes to the GitHub `pull_request_target` policy, content eligibility and live deployment verification are outside this migration.
+Use the stable toolchain for all uploads. Preserve archive integrity, previously accepted content state, target resolution, network isolation and Access policy checks. The cutover leaves stored archives and live deployments in place.
 
 ## Decisions
 
-### Validate one Cloudflare format per archive
+### Validate Cloudflare Build Output v1
 
-Resolve the Build Output version from the verified archive entries. Use the existing top-level `accountId` for v0 and `settings.accountId` for v1. Share the resolved version and paths across render, upload, deploy, bootstrap and retained archive verification. Reject unsupported or mixed roots and keep the checks for account, mode, Worker identity, bindings, assets and publication marker. Remove stale generated Build Output before a fresh local build so a v0 directory cannot carry over into a new v1 archive.
+Require a single v1 output tree and a root configuration with `settings.accountId`. Use the v1 paths in build verification and trusted Worker packaging. Keep the existing checks for the account, mode, Worker, bindings, publication marker and asset bytes. Clear stale generated output before a fresh build.
 
-### Build trusted private packages in the same format they will deploy
+### Verify the serving baseline through its existing receipt
 
-Use the verified render's format when packaging its assets with the trusted Worker. Generate version-specific root configuration from trusted inputs. Recompile and check the trusted module, configuration and image allowlist in the deployment job. Preserve the v0 byte format so older configuration hashes still verify. Keep version-specific output isolated from receipt and storage schemas.
+Use the accepted deployment identity, current Access checks, the retained archive checksum and a final serving identity check for previously verified deployments. This path applies only to receipts backed by earlier verification. New candidates and explicit bootstrap archives still pass full v1 validation. Production and staging rollback verifies the archive checksum and uses the existing Cloudflare version API, which reactivates the uploaded version.
 
-### Select deployment tools from trusted installed dependencies
+### Use the stable upload command for previews
 
-Pin a compatible stable CLI and Wrangler pair together and test each real CLI invocation offline. Update the preview invocation to pass the name with `--preview-name` on the stable CLI, including the existing Git-only preview path. Keep the existing Wrangler config for delegated builds. Resolve deployment tools from the trusted checkout and keep `--prebuilt` on deployment commands. [Cloudflare CLI docs](https://developers.cloudflare.com/cf/projects/) · [Cloudflare release notes](https://developers.cloudflare.com/changelog/post/2026-12-08-general-availability/)
-
-Use the stable CLI for v1. For a verified v0 preview that needs uploading, use an explicitly pinned v0-compatible CLI from the trusted dependency install. Production and staging roll back through the existing version API after verifying the retained archive. Keeping the old preview uploader narrowly scoped preserves exact bytes and avoids changing the recorded artifact to suit the new tool.
-
-## Risks and trade-offs
-
-- Two preview upload versions remain during the transition. Choose the executable by the verified archive format and install it from the trusted lockfile before credentials are available. The legacy uploader can be retired once supported preview checkouts and recovery references have moved to v1.
-- Synthetic preview dry runs verify the command's arguments. A private preview deployment and rollback still need evidence from an approved test target with Cloudflare Access in place.
+Use `--preview-name` and `--prebuilt` through the installed stable CLI. Any preview archive uploaded for recovery must pass full v1 validation. A failed refresh that would require uploading an older preview records an unverified recovery for operator reconciliation. A preview checkout that still builds v0 fails before upload. [Cloudflare CLI docs](https://developers.cloudflare.com/cf/projects/) · [Cloudflare Worker rollback docs](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
 
 ## Migration plan
 
-1. Merge the version-aware publisher, dependency upgrade and removal of the temporary Dependabot exclusions as one change.
-2. After authorization, observe a fresh publication from `main` and verify the production and staging results. Record the preview and rollback evidence on an authorized private test target.
-3. If the upgrade fails before promotion, keep the prior accepted deployment. If a v1 artifact has already been accepted, keep v1 archive reading available in any publisher rollback so its receipt remains recoverable.
+1. Land the v1 publisher, stable dependencies and removal of the temporary Dependabot exclusions together.
+2. After release authorization, verify a fresh main publication for production and staging. Refresh private previews from branches containing the upgrade as needed.
+3. Verify an authorized private preview's v1 recovery with synthetic content. Keep v1 validation available if the publisher code itself later needs to roll back.

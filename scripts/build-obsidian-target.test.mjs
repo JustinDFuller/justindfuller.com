@@ -31,7 +31,7 @@ const sha = "a".repeat(40),
   source = "b".repeat(64),
   digest = "c".repeat(64),
   account = "d".repeat(32);
-async function fixture(t, mode = "staging", fault, outputVersion = "v1") {
+async function fixture(t, mode = "staging", fault) {
   const cwd = await mkdtemp(join(tmpdir(), "obsidian-build-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const pr = mode === "preview" ? 403 : undefined,
@@ -118,7 +118,7 @@ async function fixture(t, mode = "staging", fault, outputVersion = "v1") {
         version: 1,
         publication: fault === "marker" ? "0".repeat(64) : publication,
       }),
-      output = `.cloudflare/output/${fault === "unsupported" ? "v2" : outputVersion}`,
+      output = `.cloudflare/output/${fault === "unsupported" ? "v2" : fault === "old-preview" ? "v0" : "v1"}`,
       root = `${output}/workers/default/`,
       accountId = fault === "account" ? "e".repeat(32) : account;
     for (const prefix of ["dist/", `${root}assets/`]) {
@@ -139,7 +139,7 @@ async function fixture(t, mode = "staging", fault, outputVersion = "v1") {
     await put(
       `${output}/config.json`,
       JSON.stringify({
-        ...(outputVersion === "v0"
+        ...(fault === "old-preview"
           ? { accountId }
           : { settings: { accountId } }),
         buildContext: {
@@ -206,13 +206,8 @@ async function fixture(t, mode = "staging", fault, outputVersion = "v1") {
 }
 
 test("build job reads an exact preparation and hands off only the validated checksummed tested artifact", async (t) => {
-  for (const [mode, outputVersion] of [
-    ["production", "v1"],
-    ["staging", "v1"],
-    ["preview", "v1"],
-    ["preview", "v0"],
-  ]) {
-    const f = await fixture(t, mode, undefined, outputVersion),
+  for (const mode of ["production", "staging", "preview"]) {
+    const f = await fixture(t, mode),
       result = await buildPublicationTarget(f);
     assert.equal(result.status, "built");
     assert.equal(result.codeSha, sha);
@@ -252,7 +247,6 @@ test("build job reads an exact preparation and hands off only the validated chec
       const compiled = await compilePrivateWorker({
           account,
           mode,
-          outputVersion,
           images: {},
         }),
         archive = f.objects.get(tested.testedArtifact.key);
@@ -283,7 +277,7 @@ test("credentialed uploader replaces hostile rendered runtime with independently
   const input = await downloadPrivateBuildInput(f),
     bytes = createPublicationArchive(f.cwd),
     checksum = archiveChecksum(bytes),
-    { marker } = validateBuiltArtifact(bytes, checksum, {
+    marker = validateBuiltArtifact(bytes, checksum, {
       account,
       mode: f.mode,
       publication: input.publication,
@@ -318,7 +312,6 @@ test("credentialed uploader replaces hostile rendered runtime with independently
     compiled = await compilePrivateWorker({
       account,
       mode: f.mode,
-      outputVersion: "v1",
       images: {},
     });
   assert.notEqual(uploaded.checksum, checksum);
@@ -347,8 +340,13 @@ test("wrong checkout, render/dry-run failures, marker/config/asset mismatch neve
     "binding",
     "mixed",
     "unsupported",
+    "old-preview",
   ]) {
-    const f = await fixture(t, "staging", fault);
+    const f = await fixture(
+      t,
+      fault === "old-preview" ? "preview" : "staging",
+      fault,
+    );
     await assert.rejects(buildPublicationTarget(f), (error) => {
       assert.deepEqual(publicationFailureSummary(error), {
         category: "artifact-rejected",

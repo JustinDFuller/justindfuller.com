@@ -36,9 +36,9 @@ const images = {
 
 function fixtureArchive(
   directory,
-  { mode = "preview", module, extraWorker = false, outputVersion = "v0" } = {},
+  { mode = "preview", module, extraWorker = false } = {},
 ) {
-  const output = `.cloudflare/output/${outputVersion}`,
+  const output = ".cloudflare/output/v1",
     worker = `${output}/workers/default/`,
     marker = JSON.stringify({ version: 1, publication: "c".repeat(64) });
   mkdirSync(join(directory, "dist"), { recursive: true });
@@ -51,9 +51,7 @@ function fixtureArchive(
   writeFileSync(
     join(directory, `${output}/config.json`),
     JSON.stringify({
-      ...(outputVersion === "v0"
-        ? { accountId: account }
-        : { settings: { accountId: account } }),
+      settings: { accountId: account },
       buildContext: { mode, isPreview: mode === "preview" },
     }),
   );
@@ -123,7 +121,7 @@ test("trusted compilation is anchored to its control checkout and deterministic"
       archiveChecksum(
         Buffer.from(
           JSON.stringify({
-            accountId: account,
+            settings: { accountId: account },
             buildContext: { isPreview: true, mode: "preview" },
           }),
         ),
@@ -149,11 +147,10 @@ test("trusted v1 packages preserve the archive format and reject additional Work
   const source = mkdtempSync(join(tmpdir(), "obsidian-worker-v1-"));
   t.after(() => rmSync(source, { recursive: true, force: true }));
   const mode = "staging";
-  const original = fixtureArchive(source, { mode, outputVersion: "v1" });
+  const original = fixtureArchive(source, { mode });
   const compiled = await compilePrivateWorker({
     mode,
     images,
-    outputVersion: "v1",
   });
   const packaged = await repackagePrivateWorkerArchive(
     original.bytes,
@@ -163,7 +160,6 @@ test("trusted v1 packages preserve the archive format and reject additional Work
   const fresh = await compilePrivateWorker({
     mode,
     images,
-    outputVersion: "v1",
   });
   assert.deepEqual(
     validatePrivateWorkerArchive(packaged.bytes, packaged.checksum, fresh),
@@ -211,7 +207,7 @@ test("compiled private Worker config is fixed for preview and staging", async ()
     assert.equal(config.workersDev, mode === "preview");
     assert.equal(config.previewUrls, mode !== "staging");
     assert.deepEqual(output, {
-      accountId: account,
+      settings: { accountId: account },
       buildContext: { isPreview: mode === "preview", mode },
     });
   }
@@ -265,7 +261,7 @@ test("repackaging replaces PR Worker code and removes all other runtime modules"
         .map((entry) => [entry.name, entry.bytes]),
     ),
     module = files.get(
-      ".cloudflare/output/v0/workers/default/bundle/private.js",
+      ".cloudflare/output/v1/workers/default/bundle/private.js",
     );
   assert.deepEqual(module, compiled.moduleBytes);
   assert.equal(module.includes(Buffer.from("OBSIDIAN_SOURCE.list()")), false);
@@ -275,7 +271,7 @@ test("repackaging replaces PR Worker code and removes all other runtime modules"
   );
   assert.deepEqual(
     JSON.parse(
-      files.get(".cloudflare/output/v0/workers/default/worker.config.json"),
+      files.get(".cloudflare/output/v1/workers/default/worker.config.json"),
     ).manifest,
     {
       type: "complete",
@@ -342,7 +338,7 @@ test("retained proof accepts an older control SHA but rejects altered bytes, ima
   t.after(() => rmSync(extracted, { recursive: true, force: true }));
   restorePublicationArchive(packaged.bytes, packaged.checksum, extracted);
   writeFileSync(
-    join(extracted, ".cloudflare/output/v0/workers/default/bundle/private.js"),
+    join(extracted, ".cloudflare/output/v1/workers/default/bundle/private.js"),
     "export default { fetch() { return new Response('tampered'); } };",
   );
   const tampered = createPublicationArchive(extracted);

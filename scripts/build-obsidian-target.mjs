@@ -111,12 +111,9 @@ export function validateBuiltArtifact(
       "Tested artifact manifest boundary differs",
     );
   return {
-    outputVersion: output.version,
-    marker: {
-      path: "/__publication.json",
-      size: marker.length,
-      sha256: archiveChecksum(marker),
-    },
+    path: "/__publication.json",
+    size: marker.length,
+    sha256: archiveChecksum(marker),
   };
 }
 
@@ -186,7 +183,7 @@ export async function buildPublicationTarget({
     throw new Error("Build code changed before artifact handoff");
   let bytes = createPublicationArchive(cwd),
     checksum = archiveChecksum(bytes);
-  const { outputVersion } = validateBuiltArtifact(bytes, checksum, {
+  validateBuiltArtifact(bytes, checksum, {
     account,
     mode,
     publication,
@@ -196,7 +193,6 @@ export async function buildPublicationTarget({
     const compiled = await compilePrivateWorker({
         account,
         mode,
-        outputVersion,
         images: bundle.candidate.verification.prepared.images,
         controlWorkspace,
       }),
@@ -212,7 +208,7 @@ export async function buildPublicationTarget({
     checksum = packaged.checksum;
     worker = packaged.attestation;
   }
-  const { marker } = validateBuiltArtifact(bytes, checksum, {
+  const marker = validateBuiltArtifact(bytes, checksum, {
       account,
       mode,
       publication,
