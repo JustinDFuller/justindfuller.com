@@ -417,13 +417,7 @@ test("workflow declares content inputs and guards before dependency installation
     ".github/workflows/obsidian-target.yml",
     "utf8",
   );
-  for (const stage of [
-    "resolve:",
-    "validate:",
-    "prepare:",
-    "build:",
-    "deploy:",
-  ])
+  for (const stage of ["resolve:", "prepare:", "build:", "deploy:"])
     assert.ok(targetWorkflow.includes(stage));
   assert.match(targetWorkflow, /cloudflare-refs\/pull\/\{0\}\/merge/);
   assert.match(targetWorkflow, /cancel-in-progress: false/);
@@ -441,7 +435,7 @@ test("workflow declares content inputs and guards before dependency installation
   );
   assert.match(targetWorkflow, /bootstrap-receipt\.json/);
   assert.match(targetWorkflow, /control_sha:/);
-  assert.match(targetWorkflow, /obsidian-code-\{0\}/);
+  assert.doesNotMatch(targetWorkflow, /obsidian-code-\{0\}/);
   assert.match(targetWorkflow, /golang:1\.26\.0-bookworm/);
   assert.match(targetWorkflow, /OBSIDIAN_PREPARE_CONTAINER: "true"/);
   assert.match(targetWorkflow, /--pinned-source/);
@@ -467,4 +461,57 @@ test("workflow declares content inputs and guards before dependency installation
     );
   }
   assert.doesNotMatch(targetWorkflow, /actions\/upload-artifact/);
+});
+
+test("private preparation gates source pinning on exact main validation", async () => {
+  const workflow = await readFile(
+    ".github/workflows/obsidian-target.yml",
+    "utf8",
+  );
+  const prepare = workflow.slice(
+    workflow.indexOf("\n  prepare:"),
+    workflow.indexOf("\n  build:"),
+  );
+  const probe = prepare.indexOf("Probe exact main-code validation receipt");
+  const validate = prepare.indexOf("Validate current main code");
+  const access = prepare.indexOf("Save protected Access");
+  const pin = prepare.indexOf("Pin the current private source");
+  assert.match(prepare, /^\s*prepare:\n    needs: resolve\n/);
+  assert.ok(probe > 0 && probe < validate && validate < access && access < pin);
+  assert.match(prepare.slice(probe, validate), /--probe/);
+  assert.match(
+    prepare.slice(validate, access),
+    /inputs.mode != 'preview' && steps.receipt.outputs.reusable != 'true'/,
+  );
+  assert.match(
+    prepare.slice(validate, access),
+    /working-directory: .*\/obsidian-validation/,
+  );
+  assert.match(
+    prepare.slice(probe, validate),
+    /git -C "\$validation" checkout --quiet --detach "\$CODE_SHA"/,
+  );
+});
+
+test("private build restores its original control checkout before upload", async () => {
+  const workflow = await readFile(
+    ".github/workflows/obsidian-target.yml",
+    "utf8",
+  );
+  const build = workflow.slice(
+    workflow.indexOf("\n  build:"),
+    workflow.indexOf("\n  deploy:"),
+  );
+  const move = build.indexOf("Move trusted control code outside");
+  const render = build.indexOf(
+    "Render and archive in a network-isolated container",
+  );
+  const restore = build.indexOf("Restore the isolated trusted checkout");
+  const upload = build.indexOf("Upload exact verified bytes to private R2");
+  assert.ok(move > 0 && move < render && render < restore && restore < upload);
+  assert.match(
+    build.slice(restore, upload),
+    /rm -rf -- "\$GITHUB_WORKSPACE\/control"[\s\S]*mv -- "\$RUNNER_TEMP\/obsidian-control" "\$GITHUB_WORKSPACE\/control"[\s\S]*rev-parse HEAD\)" = "\$CONTROL_SHA"/,
+  );
+  assert.doesNotMatch(build.slice(render), /npm ci|actions\/checkout/);
 });

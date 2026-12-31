@@ -79,9 +79,12 @@ test("the called workflow declares environment names and retains its protected j
   );
   for (const match of called.matchAll(/secrets\.([A-Z_]+)/g))
     assert.ok(declarations.includes(match[1]), match[1]);
-  assert.equal(
-    (called.match(/environment: obsidian-publish/g) ?? []).length,
-    4,
+  const protectedJobs = called
+    .split(/^  (?=\w+:\n)/m)
+    .filter((job) => job.includes("\n    environment: obsidian-publish\n"));
+  assert.deepEqual(
+    protectedJobs.map((job) => job.split(":", 1)[0]),
+    ["prepare", "build", "deploy"],
   );
 });
 
