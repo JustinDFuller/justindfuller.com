@@ -346,7 +346,7 @@ func TestPreviewDoesNotChangeExistingTitleTags(t *testing.T) {
 			}
 		}
 	}
-	check("/", "Justin D Fuller")
+	check("/", "Justin Fuller")
 	withImage, withoutImage := false, false
 	for _, entry := range git {
 		_, hasImage := programming.FirstImage(entry.Content)
@@ -359,7 +359,7 @@ func TestPreviewDoesNotChangeExistingTitleTags(t *testing.T) {
 		if entry.SubTitle != "" {
 			title += ": " + entry.SubTitle
 		}
-		check("/programming/"+entry.Slug, title+" | Justin D Fuller")
+		check("/programming/"+entry.Slug, title+" | Justin Fuller")
 	}
 	if !withImage || !withoutImage {
 		t.Fatal("expected Git posts with and without images")
