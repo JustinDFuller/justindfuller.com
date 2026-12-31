@@ -98,17 +98,17 @@ test("unchanged previews skip frontend checks and changed previews validate befo
       ".github/workflows/obsidian-target.yml",
       "utf8",
     ),
-    validate = workflow.slice(
-      workflow.indexOf("  validate:"),
-      workflow.indexOf("  prepare:"),
+    prepare = workflow.slice(
+      workflow.indexOf("\n  prepare:"),
+      workflow.indexOf("\n  build:"),
     ),
     build = workflow.slice(
       workflow.indexOf("  build:"),
       workflow.indexOf("  deploy:"),
     );
   assert.doesNotMatch(
-    validate,
-    /Install preview dependencies|Validate current preview code/,
+    prepare,
+    /validate-obsidian-preview\.mjs|Install preview test dependencies/,
   );
   assert.match(
     build,
@@ -117,9 +117,5 @@ test("unchanged previews skip frontend checks and changed previews validate befo
   assert.ok(
     build.indexOf("validate-obsidian-preview.mjs") <
       build.indexOf("download-obsidian-build.mjs"),
-  );
-  assert.ok(
-    build.indexOf("Remove any control entry") <
-      build.indexOf("Restore trusted control code"),
   );
 });

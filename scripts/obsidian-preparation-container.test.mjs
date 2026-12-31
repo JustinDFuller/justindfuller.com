@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -11,12 +12,65 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { relative } from "node:path";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { canonicalSnapshot } from "../tools/obsidian-image-publisher/src/content.ts";
 import { isolatedPreparationCommand } from "./prepare-obsidian-target.mjs";
 import { publicationEnvironment } from "./obsidian-process.mjs";
 
 const execute = promisify(execFile);
+
+test(
+  "hosted slim Node container installs both publishing lockfiles",
+  {
+    skip: process.platform !== "linux" || process.env.CI !== "true",
+    timeout: 180_000,
+  },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "publishing-dependencies-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const publisher = "tools/obsidian-image-publisher";
+    await mkdir(join(directory, publisher), { recursive: true });
+    for (const file of ["package.json", "package-lock.json"]) {
+      await copyFile(file, join(directory, file));
+      await copyFile(join(publisher, file), join(directory, publisher, file));
+    }
+    const { stdout } = await execute(
+      "docker",
+      [
+        "run",
+        "--rm",
+        "--network=bridge",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=256",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=1g",
+        "--env",
+        "HOME=/tmp/home",
+        "--env",
+        "npm_config_cache=/tmp/npm-cache",
+        "--user",
+        `${process.getuid()}:${process.getgid()}`,
+        "--mount",
+        `type=bind,src=${directory},dst=/control`,
+        "--workdir",
+        "/control",
+        "node:22-bookworm-slim",
+        "sh",
+        "-ec",
+        "npm ci && npm ci --prefix tools/obsidian-image-publisher && ./node_modules/.bin/cf --version && ./tools/obsidian-image-publisher/node_modules/.bin/esbuild --version",
+      ],
+      {
+        env: publicationEnvironment(process.env, "build"),
+        timeout: 170_000,
+        maxBuffer: 2 * 1024 * 1024,
+      },
+    );
+    assert.match(stdout, /\d+\.\d+\.\d+/);
+  },
+);
 
 test(
   "hosted offline preparation container prepares a synthetic post without credentials",
